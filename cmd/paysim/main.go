@@ -21,6 +21,7 @@ import (
 	"github.com/xeeshan16/payment-simulator/internal/db"
 	"github.com/xeeshan16/payment-simulator/internal/httpapi"
 	"github.com/xeeshan16/payment-simulator/internal/kafka"
+	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/outbox"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 )
@@ -130,7 +131,7 @@ func run(log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.httpAddr,
-		Handler:           httpapi.New(svc, log),
+		Handler:           httpapi.New(svc, log, metrics.NewRegistry()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

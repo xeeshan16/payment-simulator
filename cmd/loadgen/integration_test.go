@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/xeeshan16/payment-simulator/internal/httpapi"
+	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 	"github.com/xeeshan16/payment-simulator/internal/testutil"
 )
@@ -16,7 +17,7 @@ import (
 // and that the ledger still balances.
 func TestLoadAgainstRealService(t *testing.T) {
 	pool := testutil.NewDB(t)
-	srv := httptest.NewServer(httpapi.New(payment.NewService(pool, "payments.events"), testutil.Logger(t)))
+	srv := httptest.NewServer(httpapi.New(payment.NewService(pool, "payments.events"), testutil.Logger(t), metrics.NewRegistry()))
 	defer srv.Close()
 
 	const accounts, opening, requests = 20, 1_000, 400

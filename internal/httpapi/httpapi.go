@@ -7,7 +7,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
+	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 )
 
@@ -28,8 +31,9 @@ type Service interface {
 	GetPayment(ctx context.Context, id string) (payment.Payment, error)
 }
 
-// New returns the HTTP handler.
-func New(svc Service, log *slog.Logger) http.Handler {
+// New returns the HTTP handler. It registers the request latency histogram on
+// reg and serves reg at GET /metrics.
+func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
 	h := &handler{svc: svc, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/accounts", h.openAccount)
@@ -39,8 +43,56 @@ func New(svc Service, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	return mux
+	mux.Handle("GET /metrics", reg.Handler())
+	return instrument(mux, reg.NewHistogramVec(
+		"paysim_http_request_duration_seconds",
+		"HTTP request latency by route pattern and status code.",
+		metrics.DefaultLatencyBuckets,
+		"route", "code",
+	))
 }
+
+// unmatchedRoute labels requests no pattern matched (404s and 405s), so that
+// arbitrary paths cannot create new series.
+const unmatchedRoute = "unmatched"
+
+// instrument records the latency of every request handled by mux. The route
+// label is the matched pattern, such as "GET /v1/payments/{id}", never the raw
+// path; ServeMux sets r.Pattern on the request it routes.
+func instrument(mux *http.ServeMux, latency *metrics.HistogramVec) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		mux.ServeHTTP(rec, r)
+		route := r.Pattern
+		if route == "" {
+			route = unmatchedRoute
+		}
+		latency.Observe(time.Since(start).Seconds(), route, strconv.Itoa(rec.status))
+	})
+}
+
+// statusRecorder captures the status code written by a handler.
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if !s.wroteHeader {
+		s.status, s.wroteHeader = code, true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	s.wroteHeader = true
+	return s.ResponseWriter.Write(p)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 type handler struct {
 	svc Service

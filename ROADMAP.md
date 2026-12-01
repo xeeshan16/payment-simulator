@@ -21,6 +21,10 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 
 ### Measure it
 - [ ] Prometheus metrics: request latency histogram, payments by status, outbox lag (oldest unpublished event age), consumer retries and DLQ count
+  - [x] `GET /metrics` in the Prometheus text format, and a request latency histogram by route pattern and status code ([ADR 6](docs/adr/0006-dependency-free-metrics.md))
+  - [ ] Payments by status
+  - [ ] Outbox lag: age of the oldest unpublished event
+  - [ ] Consumer retries and DLQ count
 
 ### Operability
 - [ ] OpenTelemetry tracing, with trace context propagated through the outbox into Kafka headers and continued in the consumer

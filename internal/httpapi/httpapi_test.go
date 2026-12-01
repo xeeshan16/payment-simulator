@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xeeshan16/payment-simulator/internal/httpapi"
+	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 	"github.com/xeeshan16/payment-simulator/internal/testutil"
 )
@@ -22,7 +23,7 @@ type client struct {
 func newClient(t *testing.T) *client {
 	t.Helper()
 	pool := testutil.NewDB(t)
-	srv := httptest.NewServer(httpapi.New(payment.NewService(pool, "payments.events"), testutil.Logger(t)))
+	srv := httptest.NewServer(httpapi.New(payment.NewService(pool, "payments.events"), testutil.Logger(t), metrics.NewRegistry()))
 	t.Cleanup(srv.Close)
 	return &client{t: t, srv: srv}
 }
@@ -142,7 +143,7 @@ func TestKeyInProgressReturnsConflict(t *testing.T) {
 	pool := testutil.NewDB(t)
 	svc := payment.NewService(pool, "payments.events")
 	svc.SetKeyWaitTimeout(100 * time.Millisecond)
-	srv := httptest.NewServer(httpapi.New(svc, testutil.Logger(t)))
+	srv := httptest.NewServer(httpapi.New(svc, testutil.Logger(t), metrics.NewRegistry()))
 	t.Cleanup(srv.Close)
 	c := &client{t: t, srv: srv}
 	alice, bob := c.account("alice", 100), c.account("bob", 0)
