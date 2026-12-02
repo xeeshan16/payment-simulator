@@ -22,7 +22,7 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 ### Measure it
 - [ ] Prometheus metrics: request latency histogram, payments by status, outbox lag (oldest unpublished event age), consumer retries and DLQ count
   - [x] `GET /metrics` in the Prometheus text format, and a request latency histogram by route pattern and status code ([ADR 6](docs/adr/0006-dependency-free-metrics.md))
-  - [ ] Payments by status
+  - [x] Payments by status: `paysim_payments_total{status}`, counted when the API decides a payment
   - [ ] Outbox lag: age of the oldest unpublished event
   - [ ] Consumer retries and DLQ count
 

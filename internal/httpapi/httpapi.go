@@ -31,10 +31,20 @@ type Service interface {
 	GetPayment(ctx context.Context, id string) (payment.Payment, error)
 }
 
-// New returns the HTTP handler. It registers the request latency histogram on
-// reg and serves reg at GET /metrics.
+// New returns the HTTP handler. It registers the request latency histogram
+// and the payments counter on reg and serves reg at GET /metrics.
 func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
-	h := &handler{svc: svc, log: log}
+	payments := reg.NewCounterVec(
+		"paysim_payments_total",
+		"Payments created through the API, by outcome status. Idempotent replays are not counted.",
+		"status",
+	)
+	// Export every status from the first scrape, so rate() works before the
+	// first rejection.
+	for _, s := range []payment.Status{payment.StatusCompleted, payment.StatusRejected} {
+		payments.Add(0, string(s))
+	}
+	h := &handler{svc: svc, log: log, payments: payments}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/accounts", h.openAccount)
 	mux.HandleFunc("GET /v1/accounts/{id}", h.getAccount)
@@ -95,8 +105,9 @@ func (s *statusRecorder) Write(p []byte) (int, error) {
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 type handler struct {
-	svc Service
-	log *slog.Logger
+	svc      Service
+	log      *slog.Logger
+	payments *metrics.CounterVec
 }
 
 func (h *handler) openAccount(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +146,8 @@ func (h *handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	if replayed {
 		w.Header().Set(HeaderReplayed, "true")
 		status = http.StatusOK
+	} else {
+		h.payments.Inc(string(p.Status))
 	}
 	writeJSON(w, status, p)
 }

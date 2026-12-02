@@ -125,8 +125,9 @@ Without `PAYSIM_TEST_DATABASE_URL`, integration tests are skipped rather than fa
 | Metric | Type | Labels |
 | --- | --- | --- |
 | `paysim_http_request_duration_seconds` | histogram, 1 ms to 10 s buckets | `route` (matched pattern such as `GET /v1/payments/{id}`, or `unmatched`), `code` |
+| `paysim_payments_total` | counter | `status` (`completed` or `rejected`) |
 
-The route label is the pattern, not the path, so ids in URLs do not create new series. Payments by status, outbox lag and consumer retry and DLQ counts are next on the [roadmap](ROADMAP.md).
+The route label is the pattern, not the path, so ids in URLs do not create new series. `paysim_payments_total` counts payments decided by `POST /v1/payments` in this process; idempotent replays and requests rejected before a payment is created (validation, unknown account, key reuse) are not counted, and both statuses are exported at zero from the first scrape. Outbox lag and consumer retry and DLQ counts are next on the [roadmap](ROADMAP.md).
 
 ## Replaying dead-lettered events
 
@@ -176,7 +177,7 @@ internal/outbox       relay: claim → publish → mark published; pruner for pu
 internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ
 internal/dlq          dead-letter replay: read the DLQ to its end, select, re-publish
 internal/kafka        franz-go publisher
-internal/httpapi      JSON/HTTP handlers, error mapping, request latency metrics
+internal/httpapi      JSON/HTTP handlers, error mapping, request and payment metrics
 internal/metrics      dependency-free metrics registry, Prometheus text exposition
 internal/db           pool + embedded SQL migrations
 ```

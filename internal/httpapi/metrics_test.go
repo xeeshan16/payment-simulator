@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/xeeshan16/payment-simulator/internal/httpapi"
@@ -31,6 +32,26 @@ func (notFoundService) CreatePayment(context.Context, string, payment.CreatePaym
 
 func (notFoundService) GetPayment(context.Context, string) (payment.Payment, error) {
 	return payment.Payment{}, payment.ErrNotFound
+}
+
+// scriptedService returns the next scripted outcome for each CreatePayment.
+type scriptedService struct {
+	notFoundService
+	mu       sync.Mutex
+	outcomes []outcome
+}
+
+type outcome struct {
+	status   payment.Status
+	replayed bool
+}
+
+func (s *scriptedService) CreatePayment(context.Context, string, payment.CreatePaymentRequest) (payment.Payment, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.outcomes[0]
+	s.outcomes = s.outcomes[1:]
+	return payment.Payment{Status: o.status}, o.replayed, nil
 }
 
 func get(t *testing.T, url string) (int, string) {
@@ -87,6 +108,53 @@ func TestRequestLatencyIsExposedByRoutePattern(t *testing.T) {
 	}
 	if strings.Contains(body, "/v1/payments/a") {
 		t.Errorf("raw path leaked into a label:\n%s", body)
+	}
+}
+
+func TestPaymentsAreCountedByStatus(t *testing.T) {
+	t.Parallel()
+	svc := &scriptedService{outcomes: []outcome{
+		{status: payment.StatusCompleted},
+		{status: payment.StatusRejected},
+		{status: payment.StatusCompleted},
+		{status: payment.StatusCompleted, replayed: true}, // a retry, not a new payment
+	}}
+	srv := httptest.NewServer(httpapi.New(svc, testutil.Logger(t), metrics.NewRegistry()))
+	t.Cleanup(srv.Close)
+
+	_, body := get(t, srv.URL+"/metrics")
+	for _, line := range []string{
+		"# TYPE paysim_payments_total counter",
+		`paysim_payments_total{status="completed"} 0`,
+		`paysim_payments_total{status="rejected"} 0`,
+	} {
+		if !strings.Contains(body, line+"\n") {
+			t.Errorf("before any payment: missing %q in:\n%s", line, body)
+		}
+	}
+
+	for range 4 {
+		resp, err := http.Post(srv.URL+"/v1/payments", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	// Requests that fail before a payment is decided are not counted.
+	resp, err := http.Post(srv.URL+"/v1/payments", "application/json", strings.NewReader("not json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	_, body = get(t, srv.URL+"/metrics")
+	for _, line := range []string{
+		`paysim_payments_total{status="completed"} 2`,
+		`paysim_payments_total{status="rejected"} 1`,
+	} {
+		if !strings.Contains(body, line+"\n") {
+			t.Errorf("missing %q in:\n%s", line, body)
+		}
 	}
 }
 
