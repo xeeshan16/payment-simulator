@@ -49,6 +49,33 @@ req_seconds_count{route="GET /a",code="404"} 1
 	}
 }
 
+func TestCounterExposition(t *testing.T) {
+	r := NewRegistry()
+	c := r.NewCounterVec("payments_total", "Payments by status.", "status")
+	c.Add(0, "rejected") // exported at zero before its first increment
+	c.Inc("completed")
+	c.Inc("completed")
+	c.Add(0.5, "completed")
+
+	want := `# HELP payments_total Payments by status.
+# TYPE payments_total counter
+payments_total{status="completed"} 2.5
+payments_total{status="rejected"} 0
+`
+	if got := render(t, r); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestCounterWithoutLabels(t *testing.T) {
+	r := NewRegistry()
+	r.NewCounterVec("x_total", "X.").Inc()
+	want := "# HELP x_total X.\n# TYPE x_total counter\nx_total 1\n"
+	if got := render(t, r); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestHistogramWithoutLabels(t *testing.T) {
 	r := NewRegistry()
 	r.NewHistogramVec("x", "X.", []float64{1}).Observe(0.5)
@@ -73,9 +100,10 @@ func TestEscaping(t *testing.T) {
 func TestMetricsAreWrittenInNameOrder(t *testing.T) {
 	r := NewRegistry()
 	r.NewHistogramVec("zeta", "Z.", []float64{1})
+	r.NewCounterVec("mid_total", "M.")
 	r.NewHistogramVec("alpha", "A.", []float64{1})
 	got := render(t, r)
-	if strings.Index(got, "alpha") > strings.Index(got, "zeta") {
+	if a, m, z := strings.Index(got, "alpha"), strings.Index(got, "mid_total"), strings.Index(got, "zeta"); a > m || m > z {
 		t.Fatalf("metrics out of order:\n%s", got)
 	}
 	// A histogram with no observations still has HELP and TYPE.
@@ -100,6 +128,7 @@ func TestHandler(t *testing.T) {
 func TestConcurrentObserve(t *testing.T) {
 	r := NewRegistry()
 	h := r.NewHistogramVec("x", "X.", DefaultLatencyBuckets, "k")
+	c := r.NewCounterVec("y_total", "Y.", "k")
 	var wg sync.WaitGroup
 	for w := range 8 {
 		wg.Add(1)
@@ -107,6 +136,7 @@ func TestConcurrentObserve(t *testing.T) {
 			defer wg.Done()
 			for range 1000 {
 				h.Observe(0.01, []string{"a", "b"}[w%2])
+				c.Inc([]string{"a", "b"}[w%2])
 			}
 		}()
 		wg.Add(1)
@@ -114,7 +144,7 @@ func TestConcurrentObserve(t *testing.T) {
 	}
 	wg.Wait()
 	got := render(t, r)
-	for _, line := range []string{`x_count{k="a"} 4000`, `x_count{k="b"} 4000`} {
+	for _, line := range []string{`x_count{k="a"} 4000`, `x_count{k="b"} 4000`, `y_total{k="a"} 4000`, `y_total{k="b"} 4000`} {
 		if !strings.Contains(got, line) {
 			t.Errorf("missing %q in:\n%s", line, got)
 		}
@@ -135,6 +165,13 @@ func TestRegistrationPanics(t *testing.T) {
 		"wrong label count":  func(r *Registry) { r.NewHistogramVec("x", "", []float64{1}, "a").Observe(1) },
 		"infinite bucket":    func(r *Registry) { r.NewHistogramVec("x", "", []float64{1, math.Inf(1)}) },
 		"invalid label name": func(r *Registry) { r.NewHistogramVec("x", "", []float64{1}, "a-b") },
+		"counter and histogram share a name": func(r *Registry) {
+			r.NewCounterVec("x", "")
+			r.NewHistogramVec("x", "", []float64{1})
+		},
+		"counter label le":          func(r *Registry) { r.NewCounterVec("x_total", "", "le") },
+		"counter wrong label count": func(r *Registry) { r.NewCounterVec("x_total", "", "a").Inc() },
+		"counter decrease":          func(r *Registry) { r.NewCounterVec("x_total", "").Add(-1) },
 	}
 	for name, f := range cases {
 		t.Run(name, func(t *testing.T) {

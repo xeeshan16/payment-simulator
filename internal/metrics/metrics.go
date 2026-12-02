@@ -101,11 +101,7 @@ func (r *Registry) NewHistogramVec(name, help string, buckets []float64, labels 
 			panic(fmt.Sprintf("metrics: buckets of %q must be finite and strictly increasing", name))
 		}
 	}
-	for _, l := range labels {
-		if !validName(l) || strings.HasPrefix(l, "__") || l == "le" {
-			panic(fmt.Sprintf("metrics: invalid label name %q on %q", l, name))
-		}
-	}
+	checkLabels(name, labels)
 	h := &HistogramVec{
 		metricName: name,
 		help:       help,
@@ -120,10 +116,7 @@ func (r *Registry) NewHistogramVec(name, help string, buckets []float64, labels 
 // Observe records v for the series with the given label values, which must
 // match the registered label names in number and order.
 func (h *HistogramVec) Observe(v float64, labelValues ...string) {
-	if len(labelValues) != len(h.labels) {
-		panic(fmt.Sprintf("metrics: %q takes %d label values, got %d", h.metricName, len(h.labels), len(labelValues)))
-	}
-	key := strings.Join(labelValues, "\xff")
+	key := seriesKey(h.metricName, h.labels, labelValues)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s, ok := h.series[key]
@@ -154,16 +147,101 @@ func (h *HistogramVec) write(w *bufio.Writer) {
 		var cumulative uint64
 		for i, upper := range h.buckets {
 			cumulative += s.counts[i]
-			fmt.Fprintf(w, "%s_bucket%s %d\n", h.metricName, h.labelSet(s.labelValues, formatFloat(upper)), cumulative)
+			fmt.Fprintf(w, "%s_bucket%s %d\n", h.metricName, labelSet(h.labels, s.labelValues, formatFloat(upper)), cumulative)
 		}
-		fmt.Fprintf(w, "%s_bucket%s %d\n", h.metricName, h.labelSet(s.labelValues, "+Inf"), s.count)
-		fmt.Fprintf(w, "%s_sum%s %s\n", h.metricName, h.labelSet(s.labelValues, ""), formatFloat(s.sum))
-		fmt.Fprintf(w, "%s_count%s %d\n", h.metricName, h.labelSet(s.labelValues, ""), s.count)
+		fmt.Fprintf(w, "%s_bucket%s %d\n", h.metricName, labelSet(h.labels, s.labelValues, "+Inf"), s.count)
+		fmt.Fprintf(w, "%s_sum%s %s\n", h.metricName, labelSet(h.labels, s.labelValues, ""), formatFloat(s.sum))
+		fmt.Fprintf(w, "%s_count%s %d\n", h.metricName, labelSet(h.labels, s.labelValues, ""), s.count)
 	}
 }
 
+// CounterVec is a monotonically increasing counter partitioned by label
+// values.
+type CounterVec struct {
+	metricName string
+	help       string
+	labels     []string
+
+	mu     sync.Mutex
+	series map[string]*counter
+}
+
+type counter struct {
+	labelValues []string
+	value       float64
+}
+
+// NewCounterVec registers a counter. By convention its name ends in _total.
+func (r *Registry) NewCounterVec(name, help string, labels ...string) *CounterVec {
+	checkLabels(name, labels)
+	c := &CounterVec{
+		metricName: name,
+		help:       help,
+		labels:     slices.Clone(labels),
+		series:     map[string]*counter{},
+	}
+	r.register(c)
+	return c
+}
+
+// Inc adds one to the series with the given label values.
+func (c *CounterVec) Inc(labelValues ...string) { c.Add(1, labelValues...) }
+
+// Add adds v, which must not be negative, to the series with the given label
+// values. Add(0, ...) creates the series at zero, so it is exported before its
+// first increment.
+func (c *CounterVec) Add(v float64, labelValues ...string) {
+	if v < 0 || math.IsNaN(v) {
+		panic(fmt.Sprintf("metrics: counter %q cannot be decreased", c.metricName))
+	}
+	key := seriesKey(c.metricName, c.labels, labelValues)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.series[key]
+	if !ok {
+		s = &counter{labelValues: slices.Clone(labelValues)}
+		c.series[key] = s
+	}
+	s.value += v
+}
+
+func (c *CounterVec) name() string { return c.metricName }
+
+func (c *CounterVec) write(w *bufio.Writer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n", c.metricName, escapeHelp(c.help), c.metricName)
+	keys := make([]string, 0, len(c.series))
+	for k := range c.series {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		s := c.series[k]
+		fmt.Fprintf(w, "%s%s %s\n", c.metricName, labelSet(c.labels, s.labelValues, ""), formatFloat(s.value))
+	}
+}
+
+// checkLabels panics on a label name that is invalid or reserved.
+func checkLabels(metric string, labels []string) {
+	for _, l := range labels {
+		if !validName(l) || strings.HasPrefix(l, "__") || l == "le" {
+			panic(fmt.Sprintf("metrics: invalid label name %q on %q", l, metric))
+		}
+	}
+}
+
+// seriesKey identifies a series by its label values, which must match the
+// registered label names in number.
+func seriesKey(metric string, labels, values []string) string {
+	if len(values) != len(labels) {
+		panic(fmt.Sprintf("metrics: %q takes %d label values, got %d", metric, len(labels), len(values)))
+	}
+	return strings.Join(values, "\xff")
+}
+
 // labelSet renders {a="x",b="y"} plus le when it is non-empty.
-func (h *HistogramVec) labelSet(values []string, le string) string {
+func labelSet(names, values []string, le string) string {
 	if len(values) == 0 && le == "" {
 		return ""
 	}
@@ -173,7 +251,7 @@ func (h *HistogramVec) labelSet(values []string, le string) string {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(h.labels[i])
+		b.WriteString(names[i])
 		b.WriteString(`="`)
 		b.WriteString(escapeLabelValue(v))
 		b.WriteByte('"')
