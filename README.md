@@ -126,8 +126,9 @@ Without `PAYSIM_TEST_DATABASE_URL`, integration tests are skipped rather than fa
 | --- | --- | --- |
 | `paysim_http_request_duration_seconds` | histogram, 1 ms to 10 s buckets | `route` (matched pattern such as `GET /v1/payments/{id}`, or `unmatched`), `code` |
 | `paysim_payments_total` | counter | `status` (`completed` or `rejected`) |
+| `paysim_outbox_lag_seconds` | gauge | none |
 
-The route label is the pattern, not the path, so ids in URLs do not create new series. `paysim_payments_total` counts payments decided by `POST /v1/payments` in this process; idempotent replays and requests rejected before a payment is created (validation, unknown account, key reuse) are not counted, and both statuses are exported at zero from the first scrape. Outbox lag and consumer retry and DLQ counts are next on the [roadmap](ROADMAP.md).
+The route label is the pattern, not the path, so ids in URLs do not create new series. `paysim_payments_total` counts payments decided by `POST /v1/payments` in this process; idempotent replays and requests rejected before a payment is created (validation, unknown account, key reuse) are not counted, and both statuses are exported at zero from the first scrape. `paysim_outbox_lag_seconds` is the age of the oldest unpublished outbox event by the database clock, sampled every 5 seconds, and `0` when nothing is waiting; a value that keeps growing means the relay is behind or cannot reach Kafka. Consumer retry and DLQ counts are next on the [roadmap](ROADMAP.md).
 
 ## Replaying dead-lettered events
 
@@ -173,7 +174,7 @@ cmd/paysim            wiring: config, HTTP server, relay, pruners, consumer, gra
 cmd/loadgen           HTTP load generator: concurrent transfers, hot-account skew, latency percentiles
 cmd/dlqreplay         re-publish selected dead-lettered records to the main topic
 internal/payment      accounts, transfers, ledger, idempotency and key expiry, outbox writes
-internal/outbox       relay: claim → publish → mark published; pruner for published rows
+internal/outbox       relay: claim → publish → mark published; pruner for published rows; lag monitor
 internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ
 internal/dlq          dead-letter replay: read the DLQ to its end, select, re-publish
 internal/kafka        franz-go publisher

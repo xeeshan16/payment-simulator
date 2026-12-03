@@ -128,16 +128,18 @@ func run(log *slog.Logger) error {
 		DLQTopic: cfg.dlqTopic,
 	}, log)
 	keyPruner := payment.NewKeyPruner(pool, 1000, time.Minute, log)
+	reg := metrics.NewRegistry()
+	outboxLag := outbox.NewLagMonitor(pool, reg, 5*time.Second, log)
 
 	srv := &http.Server{
 		Addr:              cfg.httpAddr,
-		Handler:           httpapi.New(svc, log, metrics.NewRegistry()),
+		Handler:           httpapi.New(svc, log, reg),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	var wg sync.WaitGroup
-	errs := make(chan error, 5)
-	wg.Add(4)
+	errs := make(chan error, 6)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		log.Info("http listening", "addr", cfg.httpAddr)
@@ -148,6 +150,7 @@ func run(log *slog.Logger) error {
 	go func() { defer wg.Done(); errs <- relay.Run(ctx) }()
 	go func() { defer wg.Done(); errs <- notifications.Run(ctx) }()
 	go func() { defer wg.Done(); errs <- keyPruner.Run(ctx) }()
+	go func() { defer wg.Done(); errs <- outboxLag.Run(ctx) }()
 	if cfg.outboxRetention > 0 {
 		pruner := outbox.NewPruner(pool, cfg.outboxRetention, 1000, time.Minute, log)
 		wg.Add(1)
