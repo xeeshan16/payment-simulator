@@ -76,6 +76,24 @@ func TestCounterWithoutLabels(t *testing.T) {
 	}
 }
 
+func TestGaugeExposition(t *testing.T) {
+	r := NewRegistry()
+	g := r.NewGauge("lag_seconds", "Lag.")
+	want := "# HELP lag_seconds Lag.\n# TYPE lag_seconds gauge\nlag_seconds 0\n"
+	if got := render(t, r); got != want {
+		t.Fatalf("before Set, got:\n%s\nwant:\n%s", got, want)
+	}
+	g.Set(12.5)
+	g.Set(3.25) // a gauge can go down
+	want = "# HELP lag_seconds Lag.\n# TYPE lag_seconds gauge\nlag_seconds 3.25\n"
+	if got := render(t, r); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if v := g.Value(); v != 3.25 {
+		t.Fatalf("Value() = %v, want 3.25", v)
+	}
+}
+
 func TestHistogramWithoutLabels(t *testing.T) {
 	r := NewRegistry()
 	r.NewHistogramVec("x", "X.", []float64{1}).Observe(0.5)
@@ -129,6 +147,7 @@ func TestConcurrentObserve(t *testing.T) {
 	r := NewRegistry()
 	h := r.NewHistogramVec("x", "X.", DefaultLatencyBuckets, "k")
 	c := r.NewCounterVec("y_total", "Y.", "k")
+	g := r.NewGauge("z", "Z.")
 	var wg sync.WaitGroup
 	for w := range 8 {
 		wg.Add(1)
@@ -137,6 +156,7 @@ func TestConcurrentObserve(t *testing.T) {
 			for range 1000 {
 				h.Observe(0.01, []string{"a", "b"}[w%2])
 				c.Inc([]string{"a", "b"}[w%2])
+				g.Set(float64(w))
 			}
 		}()
 		wg.Add(1)
@@ -172,6 +192,11 @@ func TestRegistrationPanics(t *testing.T) {
 		"counter label le":          func(r *Registry) { r.NewCounterVec("x_total", "", "le") },
 		"counter wrong label count": func(r *Registry) { r.NewCounterVec("x_total", "", "a").Inc() },
 		"counter decrease":          func(r *Registry) { r.NewCounterVec("x_total", "").Add(-1) },
+		"gauge invalid name":        func(r *Registry) { r.NewGauge("x-y", "") },
+		"gauge and counter share a name": func(r *Registry) {
+			r.NewCounterVec("x", "")
+			r.NewGauge("x", "")
+		},
 	}
 	for name, f := range cases {
 		t.Run(name, func(t *testing.T) {

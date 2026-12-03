@@ -222,6 +222,45 @@ func (c *CounterVec) write(w *bufio.Writer) {
 	}
 }
 
+// Gauge is a single value that can go up and down. It has no labels and is
+// exported at zero until its first Set.
+type Gauge struct {
+	metricName string
+	help       string
+
+	mu    sync.Mutex
+	value float64
+}
+
+// NewGauge registers a gauge.
+func (r *Registry) NewGauge(name, help string) *Gauge {
+	g := &Gauge{metricName: name, help: help}
+	r.register(g)
+	return g
+}
+
+// Set replaces the gauge's value.
+func (g *Gauge) Set(v float64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.value = v
+}
+
+// Value returns the gauge's current value.
+func (g *Gauge) Value() float64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.value
+}
+
+func (g *Gauge) name() string { return g.metricName }
+
+func (g *Gauge) write(w *bufio.Writer) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %s\n", g.metricName, escapeHelp(g.help), g.metricName, g.metricName, formatFloat(g.value))
+}
+
 // checkLabels panics on a label name that is invalid or reserved.
 func checkLabels(metric string, labels []string) {
 	for _, l := range labels {
