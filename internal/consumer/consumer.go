@@ -51,6 +51,9 @@ type Config struct {
 	// MaxPause caps the wait between retries of a paused partition. The wait
 	// starts at Backoff and doubles on each failed retry.
 	MaxPause time.Duration
+	// Metrics, when set, counts this consumer's retries and dead-lettered
+	// records under its Name.
+	Metrics *Metrics
 }
 
 // Consumer reads records from a franz-go group client created with
@@ -74,6 +77,7 @@ func New(client *kgo.Client, pool *pgxpool.Pool, handle Handler, cfg Config, log
 	if cfg.MaxPause <= 0 {
 		cfg.MaxPause = 30 * time.Second
 	}
+	cfg.Metrics.register(cfg.Name)
 	return &Consumer{client: client, pool: pool, handle: handle, cfg: cfg, log: log}
 }
 
@@ -242,10 +246,14 @@ func (c *Consumer) process(ctx context.Context, rec *kgo.Record, maxAttempts int
 		}
 		if attempt >= maxAttempts {
 			if isInfrastructure(err) {
+				// Not dead-lettered: the record is retried when its
+				// paused partition is.
+				c.cfg.Metrics.retried(c.cfg.Name)
 				return fmt.Errorf("%w: event %s after %d attempts: %w", ErrUnavailable, ev.EventID, attempt, err)
 			}
 			return c.deadLetter(ctx, rec, fmt.Errorf("after %d attempts: %w", attempt, err))
 		}
+		c.cfg.Metrics.retried(c.cfg.Name)
 		c.log.Warn("event handling failed; retrying", "event_id", ev.EventID, "attempt", attempt, "err", err)
 		select {
 		case <-ctx.Done():
@@ -310,5 +318,6 @@ func (c *Consumer) deadLetter(ctx context.Context, rec *kgo.Record, cause error)
 	if err := c.client.ProduceSync(ctx, dead).FirstErr(); err != nil {
 		return fmt.Errorf("publish to dead-letter topic: %w (original error: %v)", err, cause)
 	}
+	c.cfg.Metrics.deadLetter(c.cfg.Name)
 	return nil
 }

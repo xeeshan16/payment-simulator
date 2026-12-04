@@ -16,15 +16,13 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 - [x] Bound the wait on an in-flight idempotency key with a lock timeout; return `409 Conflict` instead of waiting indefinitely
 - [x] Consumer: pause the partition on infrastructure errors, dead-letter only poison messages
 - [x] DLQ replay tool: re-publish selected dead-lettered records to the main topic
-
-## Next
-
-### Measure it
-- [ ] Prometheus metrics: request latency histogram, payments by status, outbox lag (oldest unpublished event age), consumer retries and DLQ count
+- [x] Prometheus metrics: request latency histogram, payments by status, outbox lag (oldest unpublished event age), consumer retries and DLQ count
   - [x] `GET /metrics` in the Prometheus text format, and a request latency histogram by route pattern and status code ([ADR 6](docs/adr/0006-dependency-free-metrics.md))
   - [x] Payments by status: `paysim_payments_total{status}`, counted when the API decides a payment
   - [x] Outbox lag: `paysim_outbox_lag_seconds`, the age of the oldest unpublished event, sampled every 5 seconds
-  - [ ] Consumer retries and DLQ count
+  - [x] Consumer retries and DLQ count: `paysim_consumer_retries_total{consumer}` and `paysim_consumer_dead_lettered_total{consumer}`
+
+## Next
 
 ### Operability
 - [ ] OpenTelemetry tracing, with trace context propagated through the outbox into Kafka headers and continued in the consumer

@@ -123,12 +123,13 @@ func run(log *slog.Logger) error {
 	svc := payment.NewService(pool, cfg.topic)
 	svc.SetKeyWaitTimeout(cfg.keyWait)
 	relay := outbox.NewRelay(pool, kafka.Publisher{Client: producer}, 100, 200*time.Millisecond, log)
+	reg := metrics.NewRegistry()
 	notifications := consumer.New(consumerClient, pool, consumer.Notifications, consumer.Config{
 		Name:     "notifications",
 		DLQTopic: cfg.dlqTopic,
+		Metrics:  consumer.NewMetrics(reg),
 	}, log)
 	keyPruner := payment.NewKeyPruner(pool, 1000, time.Minute, log)
-	reg := metrics.NewRegistry()
 	outboxLag := outbox.NewLagMonitor(pool, reg, 5*time.Second, log)
 
 	srv := &http.Server{

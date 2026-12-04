@@ -127,8 +127,10 @@ Without `PAYSIM_TEST_DATABASE_URL`, integration tests are skipped rather than fa
 | `paysim_http_request_duration_seconds` | histogram, 1 ms to 10 s buckets | `route` (matched pattern such as `GET /v1/payments/{id}`, or `unmatched`), `code` |
 | `paysim_payments_total` | counter | `status` (`completed` or `rejected`) |
 | `paysim_outbox_lag_seconds` | gauge | none |
+| `paysim_consumer_retries_total` | counter | `consumer` (name such as `notifications`) |
+| `paysim_consumer_dead_lettered_total` | counter | `consumer` |
 
-The route label is the pattern, not the path, so ids in URLs do not create new series. `paysim_payments_total` counts payments decided by `POST /v1/payments` in this process; idempotent replays and requests rejected before a payment is created (validation, unknown account, key reuse) are not counted, and both statuses are exported at zero from the first scrape. `paysim_outbox_lag_seconds` is the age of the oldest unpublished outbox event by the database clock, sampled every 5 seconds, and `0` when nothing is waiting; a value that keeps growing means the relay is behind or cannot reach Kafka. Consumer retry and DLQ counts are next on the [roadmap](ROADMAP.md).
+The route label is the pattern, not the path, so ids in URLs do not create new series. `paysim_payments_total` counts payments decided by `POST /v1/payments` in this process; idempotent replays and requests rejected before a payment is created (validation, unknown account, key reuse) are not counted, and both statuses are exported at zero from the first scrape. `paysim_outbox_lag_seconds` is the age of the oldest unpublished outbox event by the database clock, sampled every 5 seconds, and `0` when nothing is waiting; a value that keeps growing means the relay is behind or cannot reach Kafka. `paysim_consumer_retries_total` counts failed handling attempts that will be tried again, after a backoff or when a paused partition resumes; a record that fails `MaxAttempts` times and is dead-lettered adds one less than its attempts, and duplicate deliveries are not failures. `paysim_consumer_dead_lettered_total` counts records actually published to the dead-letter topic, including ones that could not be decoded. Both are exported at zero from the first scrape; a rising dead-letter count means records need a look and possibly a [replay](#replaying-dead-lettered-events).
 
 ## Replaying dead-lettered events
 
@@ -175,7 +177,7 @@ cmd/loadgen           HTTP load generator: concurrent transfers, hot-account ske
 cmd/dlqreplay         re-publish selected dead-lettered records to the main topic
 internal/payment      accounts, transfers, ledger, idempotency and key expiry, outbox writes
 internal/outbox       relay: claim → publish → mark published; pruner for published rows; lag monitor
-internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ
+internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ; retry and DLQ metrics
 internal/dlq          dead-letter replay: read the DLQ to its end, select, re-publish
 internal/kafka        franz-go publisher
 internal/httpapi      JSON/HTTP handlers, error mapping, request and payment metrics
@@ -185,6 +187,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results are published above; next up are Prometheus metrics, OpenTelemetry tracing across the outbox hop, refunds and reversals, and reconciliation. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results and Prometheus metrics are in place; next up are OpenTelemetry tracing across the outbox hop, refunds and reversals, and reconciliation. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).

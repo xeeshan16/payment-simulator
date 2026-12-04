@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/xeeshan16/payment-simulator/internal/consumer"
 	"github.com/xeeshan16/payment-simulator/internal/id"
+	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 	"github.com/xeeshan16/payment-simulator/internal/testutil"
 )
@@ -30,6 +32,7 @@ type harness struct {
 	pool    *pgxpool.Pool
 	cluster *kfake.Cluster
 	prod    *kgo.Client
+	reg     *metrics.Registry
 }
 
 func newHarness(t *testing.T) *harness {
@@ -52,7 +55,7 @@ func newHarnessWithPartitions(t *testing.T, partitions int32) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(prod.Close)
-	return &harness{t: t, pool: testutil.NewDB(t), cluster: cluster, prod: prod}
+	return &harness{t: t, pool: testutil.NewDB(t), cluster: cluster, prod: prod, reg: metrics.NewRegistry()}
 }
 
 func (h *harness) produce(values ...[]byte) {
@@ -86,6 +89,7 @@ func (h *harness) start(handle consumer.Handler) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := consumer.New(cl, h.pool, handle, consumer.Config{
 		Name: "notifications", DLQTopic: dlq, MaxAttempts: 3, Backoff: time.Millisecond,
+		Metrics: consumer.NewMetrics(h.reg),
 	}, testutil.Logger(h.t))
 	done := make(chan struct{})
 	go func() {
@@ -122,6 +126,24 @@ func (h *harness) count(sql string, args ...any) int {
 		h.t.Fatal(err)
 	}
 	return n
+}
+
+// metric returns the value of the notifications consumer's series of the
+// named counter, as exposed at GET /metrics.
+func (h *harness) metric(name string) string {
+	h.t.Helper()
+	var b strings.Builder
+	if _, err := h.reg.WriteTo(&b); err != nil {
+		h.t.Fatal(err)
+	}
+	prefix := name + `{consumer="notifications"} `
+	for _, line := range strings.Split(b.String(), "\n") {
+		if v, ok := strings.CutPrefix(line, prefix); ok {
+			return v
+		}
+	}
+	h.t.Fatalf("no %s series in:\n%s", name, b.String())
+	return ""
 }
 
 func event(t *testing.T, typ string) (payment.Event, []byte) {
@@ -163,6 +185,13 @@ func TestDuplicateDeliveryIsAppliedOnce(t *testing.T) {
 	}
 	if n := h.count(`SELECT count(*) FROM notifications`); n != 5 {
 		t.Errorf("total notifications = %d, want 5 (2 + 1 + 2)", n)
+	}
+	// Duplicates are not failures; the series exist at zero.
+	if got := h.metric("paysim_consumer_retries_total"); got != "0" {
+		t.Errorf("retries = %s, want 0", got)
+	}
+	if got := h.metric("paysim_consumer_dead_lettered_total"); got != "0" {
+		t.Errorf("dead-lettered = %s, want 0", got)
 	}
 }
 
@@ -215,6 +244,15 @@ func TestRetriesAndDeadLetters(t *testing.T) {
 			t.Errorf("dead-letter record missing diagnostic headers: %+v", r.Headers)
 		}
 	}
+
+	// flaky failed twice before succeeding; broken failed MaxAttempts (3)
+	// times, and only the first two were followed by a retry.
+	if got := h.metric("paysim_consumer_retries_total"); got != "4" {
+		t.Errorf("retries = %s, want 4", got)
+	}
+	if got := h.metric("paysim_consumer_dead_lettered_total"); got != "2" {
+		t.Errorf("dead-lettered = %s, want 2", got)
+	}
 }
 
 // An infrastructure error (here a handler dependency that is down) pauses
@@ -261,6 +299,14 @@ func TestInfrastructureErrorPausesOnlyThatPartition(t *testing.T) {
 		WHERE event_id = $1 AND processed_at < (SELECT processed_at FROM processed_events WHERE event_id = $2)`,
 		stuck.EventID, behind.EventID); n != 1 {
 		t.Error("record behind the stuck one was processed first")
+	}
+	// Every failed attempt of the stuck event was retried and none was
+	// dead-lettered; only its last attempt succeeded.
+	if got, want := h.metric("paysim_consumer_retries_total"), fmt.Sprint(stuckCalls.Load()-1); got != want {
+		t.Errorf("retries = %s, want %s", got, want)
+	}
+	if got := h.metric("paysim_consumer_dead_lettered_total"); got != "0" {
+		t.Errorf("dead-lettered = %s before the poison record, want 0", got)
 	}
 
 	// The partition has resumed, and the first thing dead-lettered is this
