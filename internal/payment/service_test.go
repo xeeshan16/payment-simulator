@@ -485,15 +485,35 @@ func checkInvariants(t *testing.T, pool *pgxpool.Pool) {
 			`SELECT count(*) FROM accounts WHERE kind = 'customer' AND balance < 0`},
 		{"rejected payments with ledger entries",
 			`SELECT count(*) FROM payments p JOIN ledger_entries e ON e.journal_id = p.id WHERE p.status = 'rejected'`},
+		// Refund events share the payment's message key, so only payment
+		// events are counted here.
 		{"payments without exactly one outbox event",
 			`SELECT count(*) FROM payments p
-			 WHERE (SELECT count(*) FROM outbox_events o WHERE o.msg_key = p.id::text) <> 1`},
+			 WHERE (SELECT count(*) FROM outbox_events o
+			        WHERE o.msg_key = p.id::text AND o.payload->>'type' LIKE 'payment.%') <> 1`},
+		{"refunds without exactly one outbox event",
+			`SELECT count(*) FROM refunds r
+			 WHERE (SELECT count(*) FROM outbox_events o
+			        WHERE o.msg_key = r.payment_id::text AND o.payload->'refund'->>'id' = r.id::text) <> 1`},
+		{"rejected refunds with ledger entries",
+			`SELECT count(*) FROM refunds r JOIN ledger_entries e ON e.journal_id = r.id WHERE r.status = 'rejected'`},
+		{"refunds of payments that were not completed",
+			`SELECT count(*) FROM refunds r JOIN payments p ON p.id = r.payment_id WHERE p.status <> 'completed'`},
+		{"payments refunded beyond their amount",
+			`SELECT count(*) FROM payments p
+			 WHERE (SELECT COALESCE(sum(r.amount), 0) FROM refunds r
+			        WHERE r.payment_id = p.id AND r.status = 'completed') > p.amount`},
 		// Keys expire, so only payments made within the key TTL must still
 		// be bound to one.
 		{"unexpired payments not bound to an idempotency key",
 			fmt.Sprintf(`SELECT count(*) FROM payments p
 			 WHERE p.created_at >= now() - make_interval(secs => %d)
 			 AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.payment_id = p.id)`,
+				int(payment.IdempotencyKeyTTL.Seconds()))},
+		{"unexpired refunds not bound to an idempotency key",
+			fmt.Sprintf(`SELECT count(*) FROM refunds r
+			 WHERE r.created_at >= now() - make_interval(secs => %d)
+			 AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.refund_id = r.id)`,
 				int(payment.IdempotencyKeyTTL.Seconds()))},
 	}
 	for _, q := range queries {

@@ -29,6 +29,8 @@ const (
 const (
 	EventPaymentCompleted = "payment.completed"
 	EventPaymentRejected  = "payment.rejected"
+	EventRefundCompleted  = "refund.completed"
+	EventRefundRejected   = "refund.rejected"
 )
 
 // Account is a customer account (or the per-currency funding account).
@@ -53,12 +55,28 @@ type Payment struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-// Event is the payload published for every payment outcome.
+// Refund returns Amount minor units of a completed payment from its
+// recipient to its payer. Status and FailureReason follow the same rules as
+// a payment's: a refund the recipient cannot cover is recorded as rejected.
+type Refund struct {
+	ID            string    `json:"id"`
+	PaymentID     string    `json:"payment_id"`
+	Amount        int64     `json:"amount"`
+	Currency      string    `json:"currency"`
+	Reason        string    `json:"reason"`
+	Status        Status    `json:"status"`
+	FailureReason string    `json:"failure_reason,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// Event is the payload published for every payment and refund outcome.
+// Refund events carry the original payment alongside the refund.
 type Event struct {
 	EventID    string    `json:"event_id"`
 	Type       string    `json:"type"`
 	OccurredAt time.Time `json:"occurred_at"`
 	Payment    Payment   `json:"payment"`
+	Refund     *Refund   `json:"refund,omitempty"`
 }
 
 // OpenAccountRequest opens a customer account with an optional opening
@@ -78,6 +96,14 @@ type CreatePaymentRequest struct {
 	Reference   string `json:"reference"`
 }
 
+// RefundPaymentRequest refunds part or all of a completed payment. Amount is
+// in the payment's currency.
+type RefundPaymentRequest struct {
+	PaymentID string `json:"payment_id"`
+	Amount    int64  `json:"amount"`
+	Reason    string `json:"reason"`
+}
+
 // Errors returned by the service. Handlers map them to HTTP status codes.
 var (
 	ErrNotFound             = errors.New("not found")
@@ -86,6 +112,12 @@ var (
 	// ErrIdempotencyKeyInProgress means another request holding the same key
 	// did not finish within the key wait timeout. Nothing was written.
 	ErrIdempotencyKeyInProgress = errors.New("a request with this idempotency key is still in progress")
+	// ErrPaymentNotRefundable means the payment was rejected, so no money
+	// moved and there is nothing to refund.
+	ErrPaymentNotRefundable = errors.New("only completed payments can be refunded")
+	// ErrRefundExceedsPayment means the refund is larger than what is left
+	// of the payment after its completed refunds.
+	ErrRefundExceedsPayment = errors.New("refund exceeds the amount left to refund")
 )
 
 // ValidationError is returned for requests that are malformed before any
@@ -131,6 +163,19 @@ func (r *CreatePaymentRequest) normalize() error {
 		return invalid("currency must be a three-letter ISO 4217 code")
 	case len(r.Reference) > maxReferenceLen:
 		return invalid("reference must be at most %d characters", maxReferenceLen)
+	}
+	return nil
+}
+
+func (r *RefundPaymentRequest) normalize() error {
+	r.PaymentID = strings.ToLower(r.PaymentID)
+	switch {
+	case !id.Valid(r.PaymentID):
+		return invalid("payment_id must be a UUID")
+	case r.Amount <= 0:
+		return invalid("amount must be a positive number of minor units")
+	case len(r.Reason) > maxReferenceLen:
+		return invalid("reason must be at most %d characters", maxReferenceLen)
 	}
 	return nil
 }
