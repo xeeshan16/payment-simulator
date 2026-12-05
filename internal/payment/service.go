@@ -116,37 +116,20 @@ func (s *Service) CreatePayment(ctx context.Context, key string, req CreatePayme
 	hash := requestHash(req)
 
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if s.keyWait > 0 {
-			if _, err := tx.Exec(ctx,
-				`SELECT set_config('lock_timeout', $1, true)`, lockTimeout(s.keyWait),
-			); err != nil {
-				return fmt.Errorf("set key wait timeout: %w", err)
-			}
-		}
-		tag, err := tx.Exec(ctx,
-			`INSERT INTO idempotency_keys (key, request_hash) VALUES ($1, $2)
-			 ON CONFLICT (key) DO UPDATE
-			 SET request_hash = EXCLUDED.request_hash, payment_id = NULL, response_body = NULL, created_at = now()
-			 WHERE idempotency_keys.created_at < now() - make_interval(secs => $3)`,
-			key, hash, IdempotencyKeyTTL.Seconds())
+		claimed, err := s.claimKey(ctx, tx, key, hash)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable {
-				return ErrIdempotencyKeyInProgress
-			}
-			return fmt.Errorf("claim idempotency key: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			p, err = loadReplay(ctx, tx, key, hash)
-			replayed = err == nil
 			return err
 		}
-		if s.keyWait > 0 {
-			// Only the key claim is bounded: a busy account is not a
-			// duplicate request, so its row locks are waited for as before.
-			if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout TO DEFAULT`); err != nil {
-				return fmt.Errorf("reset lock timeout: %w", err)
+		if !claimed {
+			body, err := loadStoredResponse(ctx, tx, key, hash)
+			if err != nil {
+				return err
 			}
+			if err := json.Unmarshal(body, &p); err != nil {
+				return fmt.Errorf("decode stored response: %w", err)
+			}
+			replayed = true
+			return nil
 		}
 
 		p, err = s.transfer(ctx, tx, req)
@@ -178,27 +161,64 @@ func lockTimeout(d time.Duration) string {
 	return fmt.Sprintf("%dms", ms)
 }
 
-func loadReplay(ctx context.Context, tx pgx.Tx, key, hash string) (Payment, error) {
+// claimKey binds key to the request hash inside tx, taking over the key if it
+// has expired. It reports false when the key is already bound to a decided
+// request within its TTL; the caller then replays the stored response. The
+// wait on a concurrent holder of the key is bounded by the key wait timeout,
+// and the bound is lifted again once the key is claimed.
+func (s *Service) claimKey(ctx context.Context, tx pgx.Tx, key, hash string) (bool, error) {
+	if s.keyWait > 0 {
+		if _, err := tx.Exec(ctx,
+			`SELECT set_config('lock_timeout', $1, true)`, lockTimeout(s.keyWait),
+		); err != nil {
+			return false, fmt.Errorf("set key wait timeout: %w", err)
+		}
+	}
+	tag, err := tx.Exec(ctx,
+		`INSERT INTO idempotency_keys (key, request_hash) VALUES ($1, $2)
+		 ON CONFLICT (key) DO UPDATE
+		 SET request_hash = EXCLUDED.request_hash, payment_id = NULL, response_body = NULL, created_at = now()
+		 WHERE idempotency_keys.created_at < now() - make_interval(secs => $3)`,
+		key, hash, IdempotencyKeyTTL.Seconds())
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable {
+			return false, ErrIdempotencyKeyInProgress
+		}
+		return false, fmt.Errorf("claim idempotency key: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if s.keyWait > 0 {
+		// Only the key claim is bounded: a busy account is not a
+		// duplicate request, so its row locks are waited for as before.
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout TO DEFAULT`); err != nil {
+			return false, fmt.Errorf("reset lock timeout: %w", err)
+		}
+	}
+	return true, nil
+}
+
+// loadStoredResponse returns the response stored on a key that is already
+// bound, or ErrIdempotencyKeyReused if it was bound to a different request.
+func loadStoredResponse(ctx context.Context, tx pgx.Tx, key, hash string) ([]byte, error) {
 	var storedHash string
 	var body []byte
 	if err := tx.QueryRow(ctx,
 		`SELECT request_hash, response_body FROM idempotency_keys WHERE key = $1`, key,
 	).Scan(&storedHash, &body); err != nil {
-		return Payment{}, fmt.Errorf("load idempotency key: %w", err)
+		return nil, fmt.Errorf("load idempotency key: %w", err)
 	}
 	if storedHash != hash {
-		return Payment{}, ErrIdempotencyKeyReused
+		return nil, ErrIdempotencyKeyReused
 	}
 	if body == nil {
 		// The key and its response are written in one transaction, so a
 		// committed key without a response means the data was edited by hand.
-		return Payment{}, fmt.Errorf("idempotency key %q has no stored response", key)
+		return nil, fmt.Errorf("idempotency key %q has no stored response", key)
 	}
-	var p Payment
-	if err := json.Unmarshal(body, &p); err != nil {
-		return Payment{}, fmt.Errorf("decode stored response: %w", err)
-	}
-	return p, nil
+	return body, nil
 }
 
 // transfer locks both accounts in a fixed order (by id) so two opposite
