@@ -16,7 +16,8 @@ import (
 
 const maxBodyBytes = 1 << 16
 
-// HeaderIdempotencyKey is required on POST /v1/payments.
+// HeaderIdempotencyKey is required on POST /v1/payments and
+// POST /v1/payments/{id}/refunds.
 const HeaderIdempotencyKey = "Idempotency-Key"
 
 // HeaderReplayed is set to "true" when a response is replayed for a retried
@@ -29,6 +30,8 @@ type Service interface {
 	GetAccount(ctx context.Context, id string) (payment.Account, error)
 	CreatePayment(ctx context.Context, key string, req payment.CreatePaymentRequest) (payment.Payment, bool, error)
 	GetPayment(ctx context.Context, id string) (payment.Payment, error)
+	RefundPayment(ctx context.Context, key string, req payment.RefundPaymentRequest) (payment.Refund, bool, error)
+	GetRefund(ctx context.Context, id string) (payment.Refund, error)
 }
 
 // New returns the HTTP handler. It registers the request latency histogram
@@ -50,6 +53,8 @@ func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
 	mux.HandleFunc("GET /v1/accounts/{id}", h.getAccount)
 	mux.HandleFunc("POST /v1/payments", h.createPayment)
 	mux.HandleFunc("GET /v1/payments/{id}", h.getPayment)
+	mux.HandleFunc("POST /v1/payments/{id}/refunds", h.refundPayment)
+	mux.HandleFunc("GET /v1/refunds/{id}", h.getRefund)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -161,6 +166,41 @@ func (h *handler) getPayment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
+// refundBody is the body of POST /v1/payments/{id}/refunds. The payment id
+// comes from the path, so it is not accepted in the body.
+type refundBody struct {
+	Amount int64  `json:"amount"`
+	Reason string `json:"reason"`
+}
+
+func (h *handler) refundPayment(w http.ResponseWriter, r *http.Request) {
+	var body refundBody
+	if !decode(w, r, &body) {
+		return
+	}
+	req := payment.RefundPaymentRequest{PaymentID: r.PathValue("id"), Amount: body.Amount, Reason: body.Reason}
+	ref, replayed, err := h.svc.RefundPayment(r.Context(), r.Header.Get(HeaderIdempotencyKey), req)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if replayed {
+		w.Header().Set(HeaderReplayed, "true")
+		status = http.StatusOK
+	}
+	writeJSON(w, status, ref)
+}
+
+func (h *handler) getRefund(w http.ResponseWriter, r *http.Request) {
+	ref, err := h.svc.GetRefund(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ref)
+}
+
 type apiError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -177,6 +217,10 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusUnprocessableEntity, apiError{"currency_mismatch", err.Error()})
 	case errors.Is(err, payment.ErrIdempotencyKeyReused):
 		writeJSON(w, http.StatusUnprocessableEntity, apiError{"idempotency_key_reused", err.Error()})
+	case errors.Is(err, payment.ErrPaymentNotRefundable):
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{"payment_not_refundable", err.Error()})
+	case errors.Is(err, payment.ErrRefundExceedsPayment):
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{"refund_exceeds_payment", err.Error()})
 	case errors.Is(err, payment.ErrIdempotencyKeyInProgress):
 		writeJSON(w, http.StatusConflict, apiError{"idempotency_key_in_progress", err.Error()})
 	default:

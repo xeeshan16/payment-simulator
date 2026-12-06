@@ -80,6 +80,8 @@ Design decisions and their trade-offs are written up in [`docs/adr`](docs/adr).
 | `GET` | `/v1/accounts/{id}` | |
 | `POST` | `/v1/payments` | Requires `Idempotency-Key`. `{"from_account","to_account","amount","currency","reference"}` |
 | `GET` | `/v1/payments/{id}` | |
+| `POST` | `/v1/payments/{id}/refunds` | Requires `Idempotency-Key`. `{"amount","reason"}`; full or partial, in the payment's currency, any number of times up to the payment's amount ([ADR 7](docs/adr/0007-refunds-as-new-journals.md)) |
+| `GET` | `/v1/refunds/{id}` | |
 | `GET` | `/healthz` | |
 | `GET` | `/metrics` | Prometheus text format; see [Metrics](#metrics) |
 
@@ -89,7 +91,15 @@ curl -s -XPOST localhost:8080/v1/payments \
   -d '{"from_account":"<alice>","to_account":"<bob>","amount":2500,"currency":"AED","reference":"invoice 1001"}'
 ```
 
-Errors use one shape: `{"code":"idempotency_key_reused","message":"…"}` with `400` (invalid request), `404`, `409` (a request with the same key is still in progress; retry later), or `422` (currency mismatch, key reuse).
+```bash
+curl -s -XPOST localhost:8080/v1/payments/<payment>/refunds \
+  -H 'Idempotency-Key: refund-1001' \
+  -d '{"amount":1000,"reason":"damaged item"}'
+```
+
+A new payment or refund returns `201`; a retry with the same key returns the original body with `200` and `Idempotent-Replayed: true`. Like a payment, a refund the recipient can no longer cover is created with `"status":"rejected"` and `"failure_reason":"insufficient_funds"`, not returned as an error. Payments and refunds share one key namespace, so reusing a payment's key for a refund is a key reuse.
+
+Errors use one shape: `{"code":"idempotency_key_reused","message":"…"}` with `400` (invalid request), `404`, `409` (a request with the same key is still in progress; retry later), or `422` (currency mismatch, key reuse, `payment_not_refundable` for a rejected payment, `refund_exceeds_payment` for more than is left to refund). Errors do not consume the idempotency key.
 
 ## Running it
 
