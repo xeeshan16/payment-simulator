@@ -34,6 +34,14 @@ func (notFoundService) GetPayment(context.Context, string) (payment.Payment, err
 	return payment.Payment{}, payment.ErrNotFound
 }
 
+func (notFoundService) RefundPayment(context.Context, string, payment.RefundPaymentRequest) (payment.Refund, bool, error) {
+	return payment.Refund{}, false, payment.ErrNotFound
+}
+
+func (notFoundService) GetRefund(context.Context, string) (payment.Refund, error) {
+	return payment.Refund{}, payment.ErrNotFound
+}
+
 // scriptedService returns the next scripted outcome for each CreatePayment.
 type scriptedService struct {
 	notFoundService
