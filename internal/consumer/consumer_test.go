@@ -195,6 +195,91 @@ func TestDuplicateDeliveryIsAppliedOnce(t *testing.T) {
 	}
 }
 
+// refundEvent builds a refund event for a completed payment; a rejected
+// refund carries the recipient's insufficient funds as its reason.
+func refundEvent(t *testing.T, typ string, amount int64) (payment.Event, []byte) {
+	t.Helper()
+	ev, _ := event(t, payment.EventPaymentCompleted)
+	ev.Type = typ
+	ev.Refund = &payment.Refund{
+		ID: id.New(), PaymentID: ev.Payment.ID, Amount: amount, Currency: ev.Payment.Currency,
+		Reason: "returned goods", Status: payment.StatusCompleted,
+	}
+	if typ == payment.EventRefundRejected {
+		ev.Refund.Status, ev.Refund.FailureReason = payment.StatusRejected, payment.ReasonInsufficientFunds
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev, b
+}
+
+// A completed refund notifies both sides of the original payment; a rejected
+// one notifies only the recipient who could not cover it. Both reference the
+// original payment. A refund event without its refund is dead-lettered.
+func TestRefundNotifications(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	completed, completedJSON := refundEvent(t, payment.EventRefundCompleted, 500)
+	rejected, rejectedJSON := refundEvent(t, payment.EventRefundRejected, 1_250)
+	malformed, _ := refundEvent(t, payment.EventRefundCompleted, 100)
+	malformed.Refund = nil
+	malformedJSON, err := json.Marshal(malformed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel, sentinelJSON := event(t, payment.EventPaymentCompleted)
+
+	h.produce(completedJSON, rejectedJSON, malformedJSON, sentinelJSON)
+	h.start(consumer.Notifications)
+	h.waitProcessed(sentinel.EventID)
+
+	type note struct{ payment, account, message string }
+	notes := func(eventID string) []note {
+		t.Helper()
+		rows, err := h.pool.Query(context.Background(),
+			`SELECT payment_id::text, account_id::text, message FROM notifications WHERE event_id = $1 ORDER BY id`, eventID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (note, error) {
+			var n note
+			err := row.Scan(&n.payment, &n.account, &n.message)
+			return n, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	p := completed.Payment
+	want := []note{
+		{p.ID, p.ToAccount, "You refunded AED 5.00 to " + p.FromAccount},
+		{p.ID, p.FromAccount, "You received a refund of AED 5.00 from " + p.ToAccount},
+	}
+	if got := notes(completed.EventID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("completed refund notifications:\n got %v\nwant %v", got, want)
+	}
+
+	p = rejected.Payment
+	want = []note{
+		{p.ID, p.ToAccount, "Refund of AED 12.50 to " + p.FromAccount + " was declined: insufficient_funds"},
+	}
+	if got := notes(rejected.EventID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("rejected refund notifications:\n got %v\nwant %v", got, want)
+	}
+
+	if n := h.count(`SELECT count(*) FROM processed_events WHERE event_id = $1`, malformed.EventID); n != 0 {
+		t.Error("refund event without a refund was marked processed")
+	}
+	dl := readDLQ(t, h.cluster, 1)
+	if len(dl) != 1 || string(dl[0].Value) != string(malformedJSON) {
+		t.Errorf("dead-letter topic: got %d records, want the malformed refund event", len(dl))
+	}
+}
+
 // A transient failure is retried and the event is applied once; a record
 // that cannot be decoded, or keeps failing, is dead-lettered without blocking
 // the records behind it.
