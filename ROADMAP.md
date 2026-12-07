@@ -28,10 +28,10 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 - [ ] OpenTelemetry tracing, with trace context propagated through the outbox into Kafka headers and continued in the consumer
 
 ### Payments domain
-- [ ] Refunds: full and partial, as new journals referencing the original payment; never mutate the original entries
+- [x] Refunds: full and partial, as new journals referencing the original payment; never mutate the original entries
   - [x] Service: `RefundPayment` and `GetRefund`, full and partial refunds as new journals, idempotent, with refund outbox events ([ADR 7](docs/adr/0007-refunds-as-new-journals.md))
   - [x] HTTP: `POST /v1/payments/{id}/refunds` (requires `Idempotency-Key`) and `GET /v1/refunds/{id}`, with README API docs
-  - [ ] Sample consumer: notifications for `refund.completed` and `refund.rejected`
+  - [x] Sample consumer: notifications for `refund.completed` and `refund.rejected`
 - [ ] Two-phase payments: authorize (hold funds) then capture or void, with an expiry for stale holds
 - [ ] Reconciliation job: recompute balances from the ledger and report drift; simulate a settlement file and match it
 - [ ] Pagination: `GET /v1/accounts/{id}/payments` with keyset pagination

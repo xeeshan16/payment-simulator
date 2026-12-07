@@ -97,7 +97,7 @@ curl -s -XPOST localhost:8080/v1/payments/<payment>/refunds \
   -d '{"amount":1000,"reason":"damaged item"}'
 ```
 
-A new payment or refund returns `201`; a retry with the same key returns the original body with `200` and `Idempotent-Replayed: true`. Like a payment, a refund the recipient can no longer cover is created with `"status":"rejected"` and `"failure_reason":"insufficient_funds"`, not returned as an error. Payments and refunds share one key namespace, so reusing a payment's key for a refund is a key reuse.
+A new payment or refund returns `201`; a retry with the same key returns the original body with `200` and `Idempotent-Replayed: true`. Like a payment, a refund the recipient can no longer cover is created with `"status":"rejected"` and `"failure_reason":"insufficient_funds"`, not returned as an error. Payments and refunds share one key namespace, so reusing a payment's key for a refund is a key reuse. The sample notifications consumer tells both sides of the original payment about a completed refund, and only the recipient about a rejected one.
 
 Errors use one shape: `{"code":"idempotency_key_reused","message":"…"}` with `400` (invalid request), `404`, `409` (a request with the same key is still in progress; retry later), or `422` (currency mismatch, key reuse, `payment_not_refundable` for a rejected payment, `refund_exceeds_payment` for more than is left to refund). Errors do not consume the idempotency key.
 
@@ -197,6 +197,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results and Prometheus metrics are in place; next up are OpenTelemetry tracing across the outbox hop, refunds and reversals, and reconciliation. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics and full and partial refunds are in place; next up are OpenTelemetry tracing across the outbox hop, two-phase payments, and reconciliation. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).

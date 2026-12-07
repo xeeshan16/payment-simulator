@@ -21,4 +21,4 @@ A refund is a row in `refunds` that references the payment, plus a journal of it
 - The ledger stays append-only: a payment's history is its own journal followed by its refunds' journals, and the existing invariants (journals balance, cached balances match the ledger) cover refunds without change. New invariants check that completed refunds never exceed their payment, rejected refunds have no entries, and only completed payments have refunds.
 - Reading a payment's refundable amount costs a sum over its refunds rather than a column read; `refunds_payment` indexes it, and a payment has few refunds.
 - Refunds of one payment serialize on its row. That is the intended contention point and is short: one sum, two account locks and a few inserts.
-- Consumers that only know `payment.*` events ignore refund events until they are taught them.
+- Consumers that only know `payment.*` events ignore refund events until they are taught them; the sample notifications consumer handles both refund outcomes.
