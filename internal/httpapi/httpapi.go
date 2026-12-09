@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -28,6 +29,7 @@ const HeaderReplayed = "Idempotent-Replayed"
 type Service interface {
 	OpenAccount(ctx context.Context, req payment.OpenAccountRequest) (payment.Account, error)
 	GetAccount(ctx context.Context, id string) (payment.Account, error)
+	ListAccountPayments(ctx context.Context, req payment.ListAccountPaymentsRequest) (payment.PaymentPage, error)
 	CreatePayment(ctx context.Context, key string, req payment.CreatePaymentRequest) (payment.Payment, bool, error)
 	GetPayment(ctx context.Context, id string) (payment.Payment, error)
 	RefundPayment(ctx context.Context, key string, req payment.RefundPaymentRequest) (payment.Refund, bool, error)
@@ -51,6 +53,7 @@ func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/accounts", h.openAccount)
 	mux.HandleFunc("GET /v1/accounts/{id}", h.getAccount)
+	mux.HandleFunc("GET /v1/accounts/{id}/payments", h.listAccountPayments)
 	mux.HandleFunc("POST /v1/payments", h.createPayment)
 	mux.HandleFunc("GET /v1/payments/{id}", h.getPayment)
 	mux.HandleFunc("POST /v1/payments/{id}/refunds", h.refundPayment)
@@ -135,6 +138,27 @@ func (h *handler) getAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, acc)
+}
+
+// listAccountPayments serves one page of an account's payments. limit is
+// optional; cursor is the next_cursor of the previous page.
+func (h *handler) listAccountPayments(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	req := payment.ListAccountPaymentsRequest{AccountID: r.PathValue("id"), Cursor: q.Get("cursor")}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			h.fail(w, &payment.ValidationError{Msg: fmt.Sprintf("limit must be between 1 and %d", payment.MaxPageSize)})
+			return
+		}
+		req.Limit = n
+	}
+	page, err := h.svc.ListAccountPayments(r.Context(), req)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (h *handler) createPayment(w http.ResponseWriter, r *http.Request) {

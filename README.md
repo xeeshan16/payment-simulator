@@ -78,6 +78,7 @@ Design decisions and their trade-offs are written up in [`docs/adr`](docs/adr).
 | --- | --- | --- |
 | `POST` | `/v1/accounts` | `{"owner","currency","opening_balance"}`; amounts are integer minor units |
 | `GET` | `/v1/accounts/{id}` | |
+| `GET` | `/v1/accounts/{id}/payments` | Payments sent and received, newest first. `?limit=` (1-100, default 50) and `?cursor=`; returns `{"payments":[…],"next_cursor":"…"}` |
 | `POST` | `/v1/payments` | Requires `Idempotency-Key`. `{"from_account","to_account","amount","currency","reference"}` |
 | `GET` | `/v1/payments/{id}` | |
 | `POST` | `/v1/payments/{id}/refunds` | Requires `Idempotency-Key`. `{"amount","reason"}`; full or partial, in the payment's currency, any number of times up to the payment's amount ([ADR 7](docs/adr/0007-refunds-as-new-journals.md)) |
@@ -99,7 +100,9 @@ curl -s -XPOST localhost:8080/v1/payments/<payment>/refunds \
 
 A new payment or refund returns `201`; a retry with the same key returns the original body with `200` and `Idempotent-Replayed: true`. Like a payment, a refund the recipient can no longer cover is created with `"status":"rejected"` and `"failure_reason":"insufficient_funds"`, not returned as an error. Payments and refunds share one key namespace, so reusing a payment's key for a refund is a key reuse. The sample notifications consumer tells both sides of the original payment about a completed refund, and only the recipient about a rejected one.
 
-Errors use one shape: `{"code":"idempotency_key_reused","message":"…"}` with `400` (invalid request), `404`, `409` (a request with the same key is still in progress; retry later), or `422` (currency mismatch, key reuse, `payment_not_refundable` for a rejected payment, `refund_exceeds_payment` for more than is left to refund). Errors do not consume the idempotency key.
+Account payments are paged with a keyset, not an offset: pass the `next_cursor` of one page as `cursor` to get the next, until a page comes back without one. The cursor is opaque and points just after the last payment returned, so pages stay fast deep into a long history and do not shift or repeat when new payments arrive; payments made after the first page was read show up on a fresh first page.
+
+Errors use one shape: `{"code":"idempotency_key_reused","message":"…"}` with `400` (invalid request, including a bad `limit` or `cursor`), `404`, `409` (a request with the same key is still in progress; retry later), or `422` (currency mismatch, key reuse, `payment_not_refundable` for a rejected payment, `refund_exceeds_payment` for more than is left to refund). Errors do not consume the idempotency key.
 
 ## Running it
 

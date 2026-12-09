@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -124,6 +127,11 @@ func TestErrorResponses(t *testing.T) {
 			map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 1, "currency": "USD"}, 422, "currency_mismatch"},
 		{"unknown payment", "GET", "/v1/payments/00000000-0000-7000-8000-000000000000", "", nil, 404, "not_found"},
 		{"non-uuid account", "GET", "/v1/accounts/abc", "", nil, 404, "not_found"},
+		{"payments of an unknown account", "GET", "/v1/accounts/00000000-0000-7000-8000-000000000000/payments", "", nil, 404, "not_found"},
+		{"non-numeric limit", "GET", "/v1/accounts/" + alice.ID + "/payments?limit=ten", "", nil, 400, "invalid_request"},
+		{"zero limit", "GET", "/v1/accounts/" + alice.ID + "/payments?limit=0", "", nil, 400, "invalid_request"},
+		{"limit above max", "GET", "/v1/accounts/" + alice.ID + "/payments?limit=101", "", nil, 400, "invalid_request"},
+		{"malformed cursor", "GET", "/v1/accounts/" + alice.ID + "/payments?cursor=!!!", "", nil, 400, "invalid_request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,6 +141,56 @@ func TestErrorResponses(t *testing.T) {
 				t.Errorf("got %d %q, want %d %q", resp.StatusCode, e.Code, tc.status, tc.code)
 			}
 		})
+	}
+}
+
+func TestListAccountPaymentsOverHTTP(t *testing.T) {
+	t.Parallel()
+	c := newClient(t)
+	alice, bob := c.account("alice", 5_000), c.account("bob", 0)
+	var made []string
+	for i := range 3 {
+		var p payment.Payment
+		body := map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 100, "currency": "AED"}
+		if resp := c.do("POST", "/v1/payments", fmt.Sprintf("order-%d", i), body, &p); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create payment %d: status %d", i, resp.StatusCode)
+		}
+		made = append(made, p.ID)
+	}
+
+	var got []string
+	path := "/v1/accounts/" + bob.ID + "/payments?limit=2"
+	for pages := 0; ; pages++ {
+		if pages == 3 {
+			t.Fatal("pagination does not terminate")
+		}
+		var page payment.PaymentPage
+		if resp := c.do("GET", path, "", nil, &page); resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, resp.StatusCode)
+		}
+		for _, p := range page.Payments {
+			got = append(got, p.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		path = "/v1/accounts/" + bob.ID + "/payments?limit=2&cursor=" + url.QueryEscape(page.NextCursor)
+	}
+	// Newest first: the reverse of creation order.
+	want := []string{made[2], made[1], made[0]}
+	if !slices.Equal(got, want) {
+		t.Errorf("listed %v, want %v", got, want)
+	}
+
+	// An account with no payments gets an empty list, not null.
+	carol := c.account("carol", 0)
+	var raw map[string]json.RawMessage
+	c.do("GET", "/v1/accounts/"+carol.ID+"/payments", "", nil, &raw)
+	if string(raw["payments"]) != "[]" {
+		t.Errorf("payments = %s, want []", raw["payments"])
+	}
+	if _, ok := raw["next_cursor"]; ok {
+		t.Error("next_cursor present on the only page")
 	}
 }
 

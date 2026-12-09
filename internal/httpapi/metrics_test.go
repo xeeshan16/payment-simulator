@@ -26,6 +26,10 @@ func (notFoundService) GetAccount(context.Context, string) (payment.Account, err
 	return payment.Account{}, payment.ErrNotFound
 }
 
+func (notFoundService) ListAccountPayments(context.Context, payment.ListAccountPaymentsRequest) (payment.PaymentPage, error) {
+	return payment.PaymentPage{}, payment.ErrNotFound
+}
+
 func (notFoundService) CreatePayment(context.Context, string, payment.CreatePaymentRequest) (payment.Payment, bool, error) {
 	return payment.Payment{}, false, payment.ErrNotFound
 }

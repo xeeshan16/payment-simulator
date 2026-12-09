@@ -34,7 +34,7 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
   - [x] Sample consumer: notifications for `refund.completed` and `refund.rejected`
 - [ ] Two-phase payments: authorize (hold funds) then capture or void, with an expiry for stale holds
 - [ ] Reconciliation job: recompute balances from the ledger and report drift; simulate a settlement file and match it
-- [ ] Pagination: `GET /v1/accounts/{id}/payments` with keyset pagination
+- [x] Pagination: `GET /v1/accounts/{id}/payments` with keyset pagination
 
 ### Quality
 - [ ] OpenAPI spec for the HTTP API, checked in CI against the handlers
