@@ -33,6 +33,11 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
   - [x] HTTP: `POST /v1/payments/{id}/refunds` (requires `Idempotency-Key`) and `GET /v1/refunds/{id}`, with README API docs
   - [x] Sample consumer: notifications for `refund.completed` and `refund.rejected`
 - [ ] Two-phase payments: authorize (hold funds) then capture or void, with an expiry for stale holds
+  - [x] Service: `AuthorizePayment` and `GetAuthorization`; holds are journals into a per-currency holding account, idempotent, with authorization outbox events ([ADR 8](docs/adr/0008-holds-through-a-holding-account.md))
+  - [ ] Service: capture (a completed payment from the holding account to the payee) and void (release back to the payer)
+  - [ ] Expiry: release holds past `expires_at` in the background
+  - [ ] HTTP: authorize, capture, void and get, with README API docs
+  - [ ] Sample consumer: notifications for authorization outcomes
 - [ ] Reconciliation job: recompute balances from the ledger and report drift; simulate a settlement file and match it
 - [x] Pagination: `GET /v1/accounts/{id}/payments` with keyset pagination
 
