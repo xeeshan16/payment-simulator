@@ -226,30 +226,9 @@ func loadStoredResponse(ctx context.Context, tx pgx.Tx, key, hash string) ([]byt
 // transfers between the same pair of accounts cannot deadlock, then either
 // moves the money or records a rejection. Both outcomes get an outbox event.
 func (s *Service) transfer(ctx context.Context, tx pgx.Tx, req CreatePaymentRequest) (Payment, error) {
-	type locked struct {
-		currency string
-		balance  int64
-	}
-	ids := []string{req.FromAccount, req.ToAccount}
-	if ids[1] < ids[0] {
-		ids[0], ids[1] = ids[1], ids[0]
-	}
-	accounts := make(map[string]locked, 2)
-	for _, accountID := range ids {
-		var a locked
-		err := tx.QueryRow(ctx,
-			`SELECT currency, balance FROM accounts WHERE id = $1 AND kind = 'customer' FOR UPDATE`, accountID,
-		).Scan(&a.currency, &a.balance)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Payment{}, fmt.Errorf("%w: account %s", ErrNotFound, accountID)
-		}
-		if err != nil {
-			return Payment{}, fmt.Errorf("lock account: %w", err)
-		}
-		if a.currency != req.Currency {
-			return Payment{}, fmt.Errorf("%w: account %s holds %s", ErrCurrencyMismatch, accountID, a.currency)
-		}
-		accounts[accountID] = a
+	balances, err := lockCustomerAccounts(ctx, tx, req.FromAccount, req.ToAccount, req.Currency)
+	if err != nil {
+		return Payment{}, err
 	}
 
 	p := Payment{
@@ -261,7 +240,7 @@ func (s *Service) transfer(ctx context.Context, tx pgx.Tx, req CreatePaymentRequ
 		Reference:   req.Reference,
 		Status:      StatusCompleted,
 	}
-	if accounts[req.FromAccount].balance < req.Amount {
+	if balances[req.FromAccount] < req.Amount {
 		p.Status = StatusRejected
 		p.FailureReason = ReasonInsufficientFunds
 	} else {
@@ -298,6 +277,34 @@ func (s *Service) transfer(ctx context.Context, tx pgx.Tx, req CreatePaymentRequ
 		return Payment{}, err
 	}
 	return p, nil
+}
+
+// lockCustomerAccounts locks two customer accounts in a fixed order (by id),
+// checks that both hold currency, and returns their balances by id.
+func lockCustomerAccounts(ctx context.Context, tx pgx.Tx, from, to, currency string) (map[string]int64, error) {
+	ids := []string{from, to}
+	if ids[1] < ids[0] {
+		ids[0], ids[1] = ids[1], ids[0]
+	}
+	balances := make(map[string]int64, 2)
+	for _, accountID := range ids {
+		var accCurrency string
+		var balance int64
+		err := tx.QueryRow(ctx,
+			`SELECT currency, balance FROM accounts WHERE id = $1 AND kind = 'customer' FOR UPDATE`, accountID,
+		).Scan(&accCurrency, &balance)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: account %s", ErrNotFound, accountID)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("lock account: %w", err)
+		}
+		if accCurrency != currency {
+			return nil, fmt.Errorf("%w: account %s holds %s", ErrCurrencyMismatch, accountID, accCurrency)
+		}
+		balances[accountID] = balance
+	}
+	return balances, nil
 }
 
 func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, p Payment) error {
