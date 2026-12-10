@@ -31,6 +31,19 @@ const (
 	EventPaymentRejected  = "payment.rejected"
 	EventRefundCompleted  = "refund.completed"
 	EventRefundRejected   = "refund.rejected"
+
+	EventAuthorizationApproved = "authorization.approved"
+	EventAuthorizationRejected = "authorization.rejected"
+)
+
+// AuthorizationStatus is the state of the first phase of a two-phase
+// payment. An authorization is decided synchronously, like a payment: it
+// either holds the funds or is rejected.
+type AuthorizationStatus string
+
+const (
+	AuthorizationAuthorized AuthorizationStatus = "authorized"
+	AuthorizationRejected   AuthorizationStatus = "rejected"
 )
 
 // Account is a customer account (or the per-currency funding account).
@@ -69,14 +82,33 @@ type Refund struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-// Event is the payload published for every payment and refund outcome.
-// Refund events carry the original payment alongside the refund.
+// Authorization holds Amount minor units of the payer's funds for a later
+// capture to the payee (ADR 8). ExpiresAt is set while funds are held; a
+// rejected authorization holds nothing and has none.
+type Authorization struct {
+	ID            string              `json:"id"`
+	FromAccount   string              `json:"from_account"`
+	ToAccount     string              `json:"to_account"`
+	Amount        int64               `json:"amount"`
+	Currency      string              `json:"currency"`
+	Reference     string              `json:"reference"`
+	Status        AuthorizationStatus `json:"status"`
+	FailureReason string              `json:"failure_reason,omitempty"`
+	ExpiresAt     *time.Time          `json:"expires_at,omitempty"`
+	CreatedAt     time.Time           `json:"created_at"`
+}
+
+// Event is the payload published for every payment, refund and
+// authorization outcome. Refund events carry the original payment alongside
+// the refund. Authorization events carry only the authorization: no payment
+// exists yet, so the payment field is left out.
 type Event struct {
-	EventID    string    `json:"event_id"`
-	Type       string    `json:"type"`
-	OccurredAt time.Time `json:"occurred_at"`
-	Payment    Payment   `json:"payment"`
-	Refund     *Refund   `json:"refund,omitempty"`
+	EventID       string         `json:"event_id"`
+	Type          string         `json:"type"`
+	OccurredAt    time.Time      `json:"occurred_at"`
+	Payment       Payment        `json:"payment,omitzero"`
+	Refund        *Refund        `json:"refund,omitempty"`
+	Authorization *Authorization `json:"authorization,omitempty"`
 }
 
 // OpenAccountRequest opens a customer account with an optional opening
@@ -95,6 +127,10 @@ type CreatePaymentRequest struct {
 	Currency    string `json:"currency"`
 	Reference   string `json:"reference"`
 }
+
+// AuthorizePaymentRequest holds funds for a later capture. It has the same
+// fields and validation as a payment request.
+type AuthorizePaymentRequest CreatePaymentRequest
 
 // RefundPaymentRequest refunds part or all of a completed payment. Amount is
 // in the payment's currency.
@@ -165,6 +201,10 @@ func (r *CreatePaymentRequest) normalize() error {
 		return invalid("reference must be at most %d characters", maxReferenceLen)
 	}
 	return nil
+}
+
+func (r *AuthorizePaymentRequest) normalize() error {
+	return (*CreatePaymentRequest)(r).normalize()
 }
 
 func (r *RefundPaymentRequest) normalize() error {

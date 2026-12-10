@@ -503,6 +503,23 @@ func checkInvariants(t *testing.T, pool *pgxpool.Pool) {
 			`SELECT count(*) FROM payments p
 			 WHERE (SELECT COALESCE(sum(r.amount), 0) FROM refunds r
 			        WHERE r.payment_id = p.id AND r.status = 'completed') > p.amount`},
+		{"authorizations without exactly one outbox event",
+			`SELECT count(*) FROM authorizations a
+			 WHERE (SELECT count(*) FROM outbox_events o
+			        WHERE o.msg_key = a.id::text AND o.payload->>'type' LIKE 'authorization.%') <> 1`},
+		{"rejected authorizations with ledger entries",
+			`SELECT count(*) FROM authorizations a JOIN ledger_entries e ON e.journal_id = a.id WHERE a.status = 'rejected'`},
+		// Held money sits in the holding account until it is captured or
+		// released, so per currency the two must agree.
+		{"holding accounts whose balance differs from their open authorizations",
+			`SELECT count(*) FROM accounts h
+			 WHERE h.kind = 'holding'
+			 AND h.balance <> COALESCE((SELECT sum(a.amount) FROM authorizations a
+			                            WHERE a.currency = h.currency AND a.status = 'authorized'), 0)`},
+		{"open authorizations without a holding account",
+			`SELECT count(*) FROM authorizations a
+			 WHERE a.status = 'authorized'
+			 AND NOT EXISTS (SELECT 1 FROM accounts h WHERE h.kind = 'holding' AND h.currency = a.currency)`},
 		// Keys expire, so only payments made within the key TTL must still
 		// be bound to one.
 		{"unexpired payments not bound to an idempotency key",
@@ -514,6 +531,11 @@ func checkInvariants(t *testing.T, pool *pgxpool.Pool) {
 			fmt.Sprintf(`SELECT count(*) FROM refunds r
 			 WHERE r.created_at >= now() - make_interval(secs => %d)
 			 AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.refund_id = r.id)`,
+				int(payment.IdempotencyKeyTTL.Seconds()))},
+		{"unexpired authorizations not bound to an idempotency key",
+			fmt.Sprintf(`SELECT count(*) FROM authorizations a
+			 WHERE a.created_at >= now() - make_interval(secs => %d)
+			 AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.authorization_id = a.id)`,
 				int(payment.IdempotencyKeyTTL.Seconds()))},
 	}
 	for _, q := range queries {

@@ -178,7 +178,7 @@ func (s *Service) claimKey(ctx context.Context, tx pgx.Tx, key, hash string) (bo
 		`INSERT INTO idempotency_keys (key, request_hash) VALUES ($1, $2)
 		 ON CONFLICT (key) DO UPDATE
 		 SET request_hash = EXCLUDED.request_hash, payment_id = NULL, refund_id = NULL,
-		     response_body = NULL, created_at = now()
+		     authorization_id = NULL, response_body = NULL, created_at = now()
 		 WHERE idempotency_keys.created_at < now() - make_interval(secs => $3)`,
 		key, hash, IdempotencyKeyTTL.Seconds())
 	if err != nil {
