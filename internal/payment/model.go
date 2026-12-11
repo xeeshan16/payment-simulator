@@ -34,16 +34,20 @@ const (
 
 	EventAuthorizationApproved = "authorization.approved"
 	EventAuthorizationRejected = "authorization.rejected"
+	EventAuthorizationVoided   = "authorization.voided"
 )
 
-// AuthorizationStatus is the state of the first phase of a two-phase
-// payment. An authorization is decided synchronously, like a payment: it
-// either holds the funds or is rejected.
+// AuthorizationStatus is the state of a two-phase payment. An authorization
+// is decided synchronously, like a payment: it either holds the funds or is
+// rejected. An open hold (authorized) is later closed exactly once, by a
+// capture to the payee or a void back to the payer.
 type AuthorizationStatus string
 
 const (
 	AuthorizationAuthorized AuthorizationStatus = "authorized"
 	AuthorizationRejected   AuthorizationStatus = "rejected"
+	AuthorizationCaptured   AuthorizationStatus = "captured"
+	AuthorizationVoided     AuthorizationStatus = "voided"
 )
 
 // Account is a customer account (or the per-currency funding account).
@@ -83,8 +87,10 @@ type Refund struct {
 }
 
 // Authorization holds Amount minor units of the payer's funds for a later
-// capture to the payee (ADR 8). ExpiresAt is set while funds are held; a
-// rejected authorization holds nothing and has none.
+// capture to the payee (ADR 8). ExpiresAt is set on every hold; a rejected
+// authorization holds nothing and has none. A captured authorization names
+// the payment its capture created, and ClosedAt records when a hold was
+// captured or voided.
 type Authorization struct {
 	ID            string              `json:"id"`
 	FromAccount   string              `json:"from_account"`
@@ -95,13 +101,17 @@ type Authorization struct {
 	Status        AuthorizationStatus `json:"status"`
 	FailureReason string              `json:"failure_reason,omitempty"`
 	ExpiresAt     *time.Time          `json:"expires_at,omitempty"`
+	PaymentID     string              `json:"payment_id,omitempty"`
+	ClosedAt      *time.Time          `json:"closed_at,omitempty"`
 	CreatedAt     time.Time           `json:"created_at"`
 }
 
 // Event is the payload published for every payment, refund and
 // authorization outcome. Refund events carry the original payment alongside
 // the refund. Authorization events carry only the authorization: no payment
-// exists yet, so the payment field is left out.
+// exists for them, so the payment field is left out. A capture creates a
+// payment and is published as its payment.completed event, which also
+// carries the captured authorization.
 type Event struct {
 	EventID       string         `json:"event_id"`
 	Type          string         `json:"type"`
@@ -154,6 +164,13 @@ var (
 	// ErrRefundExceedsPayment means the refund is larger than what is left
 	// of the payment after its completed refunds.
 	ErrRefundExceedsPayment = errors.New("refund exceeds the amount left to refund")
+	// ErrAuthorizationNotOpen means the authorization holds no funds: it was
+	// rejected, or its hold was already closed the other way (a captured
+	// hold cannot be voided, a voided one cannot be captured).
+	ErrAuthorizationNotOpen = errors.New("authorization does not hold funds")
+	// ErrAuthorizationExpired means the hold is past its expiry, so it can no
+	// longer be captured. It can still be voided.
+	ErrAuthorizationExpired = errors.New("authorization has expired")
 )
 
 // ValidationError is returned for requests that are malformed before any

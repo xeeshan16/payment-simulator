@@ -163,12 +163,21 @@ func lockHoldingAccount(ctx context.Context, tx pgx.Tx, currency string) (string
 	return holdingID, nil
 }
 
-// enqueueAuthorization writes the authorization's outcome event, keyed by
-// the authorization id so every later event for it lands on one partition.
+// enqueueAuthorization writes the event for an authorization's decision or
+// its void, keyed by the authorization id so every event for it lands on one
+// partition. A capture is published as a payment event instead.
 func (s *Service) enqueueAuthorization(ctx context.Context, tx pgx.Tx, a Authorization) error {
-	ev := Event{EventID: id.New(), Type: EventAuthorizationApproved, OccurredAt: a.CreatedAt, Authorization: &a}
-	if a.Status == AuthorizationRejected {
+	ev := Event{EventID: id.New(), OccurredAt: a.CreatedAt, Authorization: &a}
+	switch a.Status {
+	case AuthorizationAuthorized:
+		ev.Type = EventAuthorizationApproved
+	case AuthorizationRejected:
 		ev.Type = EventAuthorizationRejected
+	case AuthorizationVoided:
+		ev.Type = EventAuthorizationVoided
+		ev.OccurredAt = *a.ClosedAt
+	default:
+		return fmt.Errorf("no authorization event for status %s", a.Status)
 	}
 	payload, err := json.Marshal(ev)
 	if err != nil {
@@ -188,22 +197,32 @@ func (s *Service) GetAuthorization(ctx context.Context, authorizationID string) 
 	if !id.Valid(authorizationID) {
 		return Authorization{}, ErrNotFound
 	}
-	var a Authorization
-	var status string
-	var reason *string
-	err := s.pool.QueryRow(ctx,
-		`SELECT id, from_account, to_account, amount, currency, reference, status, failure_reason, expires_at, created_at
-		 FROM authorizations WHERE id = $1`, authorizationID,
-	).Scan(&a.ID, &a.FromAccount, &a.ToAccount, &a.Amount, &a.Currency, &a.Reference, &status, &reason, &a.ExpiresAt, &a.CreatedAt)
+	a, err := scanAuthorization(s.pool.QueryRow(ctx,
+		`SELECT `+authorizationColumns+` FROM authorizations WHERE id = $1`, authorizationID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Authorization{}, ErrNotFound
 	}
-	if err != nil {
+	return a, err
+}
+
+// authorizationColumns are the columns scanAuthorization reads, in order.
+const authorizationColumns = `id, from_account, to_account, amount, currency, reference, status, failure_reason,
+	expires_at, payment_id, closed_at, created_at`
+
+func scanAuthorization(row pgx.Row) (Authorization, error) {
+	var a Authorization
+	var status string
+	var reason, paymentID *string
+	if err := row.Scan(&a.ID, &a.FromAccount, &a.ToAccount, &a.Amount, &a.Currency, &a.Reference, &status, &reason,
+		&a.ExpiresAt, &paymentID, &a.ClosedAt, &a.CreatedAt); err != nil {
 		return Authorization{}, err
 	}
 	a.Status = AuthorizationStatus(status)
 	if reason != nil {
 		a.FailureReason = *reason
+	}
+	if paymentID != nil {
+		a.PaymentID = *paymentID
 	}
 	return a, nil
 }

@@ -503,10 +503,38 @@ func checkInvariants(t *testing.T, pool *pgxpool.Pool) {
 			`SELECT count(*) FROM payments p
 			 WHERE (SELECT COALESCE(sum(r.amount), 0) FROM refunds r
 			        WHERE r.payment_id = p.id AND r.status = 'completed') > p.amount`},
-		{"authorizations without exactly one outbox event",
+		{"authorizations without exactly one decision event",
 			`SELECT count(*) FROM authorizations a
 			 WHERE (SELECT count(*) FROM outbox_events o
-			        WHERE o.msg_key = a.id::text AND o.payload->>'type' LIKE 'authorization.%') <> 1`},
+			        WHERE o.msg_key = a.id::text
+			        AND o.payload->>'type' IN ('authorization.approved', 'authorization.rejected')) <> 1`},
+		{"authorizations whose void events do not match their status",
+			`SELECT count(*) FROM authorizations a
+			 WHERE (SELECT count(*) FROM outbox_events o
+			        WHERE o.msg_key = a.id::text AND o.payload->>'type' = 'authorization.voided')
+			       <> CASE WHEN a.status = 'voided' THEN 1 ELSE 0 END`},
+		// A capture is a completed payment between the two customers whose
+		// journal takes the held amount out of the holding account.
+		{"captured authorizations without a matching completed payment",
+			`SELECT count(*) FROM authorizations a
+			 WHERE a.status = 'captured'
+			 AND NOT EXISTS (SELECT 1 FROM payments p
+			                 WHERE p.id = a.payment_id AND p.status = 'completed' AND p.amount = a.amount
+			                 AND p.from_account = a.from_account AND p.to_account = a.to_account)`},
+		{"captures whose journal does not move the hold from the holding account to the payee",
+			`SELECT count(*) FROM authorizations a
+			 WHERE a.status = 'captured'
+			 AND (NOT EXISTS (SELECT 1 FROM ledger_entries e
+			                  WHERE e.journal_id = a.payment_id AND e.account_id = a.to_account AND e.amount = a.amount)
+			      OR NOT EXISTS (SELECT 1 FROM ledger_entries e JOIN accounts h ON h.id = e.account_id
+			                     WHERE e.journal_id = a.payment_id AND h.kind = 'holding' AND e.amount = -a.amount))`},
+		{"voids whose journal does not return the hold to the payer",
+			`SELECT count(*) FROM authorizations a
+			 WHERE a.status = 'voided'
+			 AND (NOT EXISTS (SELECT 1 FROM ledger_entries e
+			                  WHERE e.journal_id = a.release_journal_id AND e.account_id = a.from_account AND e.amount = a.amount)
+			      OR NOT EXISTS (SELECT 1 FROM ledger_entries e JOIN accounts h ON h.id = e.account_id
+			                     WHERE e.journal_id = a.release_journal_id AND h.kind = 'holding' AND e.amount = -a.amount))`},
 		{"rejected authorizations with ledger entries",
 			`SELECT count(*) FROM authorizations a JOIN ledger_entries e ON e.journal_id = a.id WHERE a.status = 'rejected'`},
 		// Held money sits in the holding account until it is captured or
@@ -521,11 +549,13 @@ func checkInvariants(t *testing.T, pool *pgxpool.Pool) {
 			 WHERE a.status = 'authorized'
 			 AND NOT EXISTS (SELECT 1 FROM accounts h WHERE h.kind = 'holding' AND h.currency = a.currency)`},
 		// Keys expire, so only payments made within the key TTL must still
-		// be bound to one.
+		// be bound to one. A capture's payment is made without a key: the
+		// authorization's state makes the capture idempotent.
 		{"unexpired payments not bound to an idempotency key",
 			fmt.Sprintf(`SELECT count(*) FROM payments p
 			 WHERE p.created_at >= now() - make_interval(secs => %d)
-			 AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.payment_id = p.id)`,
+			 AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.payment_id = p.id)
+			 AND NOT EXISTS (SELECT 1 FROM authorizations a WHERE a.payment_id = p.id)`,
 				int(payment.IdempotencyKeyTTL.Seconds()))},
 		{"unexpired refunds not bound to an idempotency key",
 			fmt.Sprintf(`SELECT count(*) FROM refunds r
