@@ -185,10 +185,10 @@ To reproduce, trigger the workflow from the Actions tab (duration and workers ar
 ## Project layout
 
 ```
-cmd/paysim            wiring: config, HTTP server, relay, pruners, consumer, graceful shutdown
+cmd/paysim            wiring: config, HTTP server, relay, pruners, hold expirer, consumer, graceful shutdown
 cmd/loadgen           HTTP load generator: concurrent transfers, hot-account skew, latency percentiles
 cmd/dlqreplay         re-publish selected dead-lettered records to the main topic
-internal/payment      accounts, transfers, ledger, idempotency and key expiry, outbox writes
+internal/payment      accounts, transfers, two-phase holds and their expiry, ledger, idempotency and key expiry, outbox writes
 internal/outbox       relay: claim → publish → mark published; pruner for published rows; lag monitor
 internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ; retry and DLQ metrics
 internal/dlq          dead-letter replay: read the DLQ to its end, select, re-publish
