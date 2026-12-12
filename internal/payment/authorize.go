@@ -164,7 +164,7 @@ func lockHoldingAccount(ctx context.Context, tx pgx.Tx, currency string) (string
 }
 
 // enqueueAuthorization writes the event for an authorization's decision or
-// its void, keyed by the authorization id so every event for it lands on one
+// its release (void or expiry), keyed by the authorization id so every event for it lands on one
 // partition. A capture is published as a payment event instead.
 func (s *Service) enqueueAuthorization(ctx context.Context, tx pgx.Tx, a Authorization) error {
 	ev := Event{EventID: id.New(), OccurredAt: a.CreatedAt, Authorization: &a}
@@ -175,6 +175,9 @@ func (s *Service) enqueueAuthorization(ctx context.Context, tx pgx.Tx, a Authori
 		ev.Type = EventAuthorizationRejected
 	case AuthorizationVoided:
 		ev.Type = EventAuthorizationVoided
+		ev.OccurredAt = *a.ClosedAt
+	case AuthorizationExpired:
+		ev.Type = EventAuthorizationExpired
 		ev.OccurredAt = *a.ClosedAt
 	default:
 		return fmt.Errorf("no authorization event for status %s", a.Status)

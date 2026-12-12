@@ -513,6 +513,13 @@ func checkInvariants(t *testing.T, pool *pgxpool.Pool) {
 			 WHERE (SELECT count(*) FROM outbox_events o
 			        WHERE o.msg_key = a.id::text AND o.payload->>'type' = 'authorization.voided')
 			       <> CASE WHEN a.status = 'voided' THEN 1 ELSE 0 END`},
+		{"authorizations whose expiry events do not match their status",
+			`SELECT count(*) FROM authorizations a
+			 WHERE (SELECT count(*) FROM outbox_events o
+			        WHERE o.msg_key = a.id::text AND o.payload->>'type' = 'authorization.expired')
+			       <> CASE WHEN a.status = 'expired' THEN 1 ELSE 0 END`},
+		{"expired authorizations closed before their expiry",
+			`SELECT count(*) FROM authorizations a WHERE a.status = 'expired' AND a.closed_at < a.expires_at`},
 		// A capture is a completed payment between the two customers whose
 		// journal takes the held amount out of the holding account.
 		{"captured authorizations without a matching completed payment",
@@ -528,9 +535,9 @@ func checkInvariants(t *testing.T, pool *pgxpool.Pool) {
 			                  WHERE e.journal_id = a.payment_id AND e.account_id = a.to_account AND e.amount = a.amount)
 			      OR NOT EXISTS (SELECT 1 FROM ledger_entries e JOIN accounts h ON h.id = e.account_id
 			                     WHERE e.journal_id = a.payment_id AND h.kind = 'holding' AND e.amount = -a.amount))`},
-		{"voids whose journal does not return the hold to the payer",
+		{"voids and expiries whose journal does not return the hold to the payer",
 			`SELECT count(*) FROM authorizations a
-			 WHERE a.status = 'voided'
+			 WHERE a.status IN ('voided', 'expired')
 			 AND (NOT EXISTS (SELECT 1 FROM ledger_entries e
 			                  WHERE e.journal_id = a.release_journal_id AND e.account_id = a.from_account AND e.amount = a.amount)
 			      OR NOT EXISTS (SELECT 1 FROM ledger_entries e JOIN accounts h ON h.id = e.account_id

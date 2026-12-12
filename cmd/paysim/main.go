@@ -130,6 +130,7 @@ func run(log *slog.Logger) error {
 		Metrics:  consumer.NewMetrics(reg),
 	}, log)
 	keyPruner := payment.NewKeyPruner(pool, 1000, time.Minute, log)
+	holdExpirer := payment.NewHoldExpirer(svc, 100, time.Minute, log)
 	outboxLag := outbox.NewLagMonitor(pool, reg, 5*time.Second, log)
 
 	srv := &http.Server{
@@ -139,8 +140,8 @@ func run(log *slog.Logger) error {
 	}
 
 	var wg sync.WaitGroup
-	errs := make(chan error, 6)
-	wg.Add(5)
+	errs := make(chan error, 7)
+	wg.Add(6)
 	go func() {
 		defer wg.Done()
 		log.Info("http listening", "addr", cfg.httpAddr)
@@ -151,6 +152,7 @@ func run(log *slog.Logger) error {
 	go func() { defer wg.Done(); errs <- relay.Run(ctx) }()
 	go func() { defer wg.Done(); errs <- notifications.Run(ctx) }()
 	go func() { defer wg.Done(); errs <- keyPruner.Run(ctx) }()
+	go func() { defer wg.Done(); errs <- holdExpirer.Run(ctx) }()
 	go func() { defer wg.Done(); errs <- outboxLag.Run(ctx) }()
 	if cfg.outboxRetention > 0 {
 		pruner := outbox.NewPruner(pool, cfg.outboxRetention, 1000, time.Minute, log)

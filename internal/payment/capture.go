@@ -142,8 +142,9 @@ func (s *Service) enqueueCapture(ctx context.Context, tx pgx.Tx, p Payment, a Au
 //
 // Like capture, void is idempotent by state: voiding a voided authorization
 // returns it unchanged with replayed set. Voiding a rejected or captured
-// authorization returns ErrAuthorizationNotOpen. A hold past its expiry can
-// still be voided: releasing it early is what the expiry would do anyway.
+// authorization returns ErrAuthorizationNotOpen, as does voiding one the
+// HoldExpirer has already released. A hold past its expiry that is still
+// open can be voided: releasing it early is what the expiry would do anyway.
 //
 // Locks are taken in the same order as a capture: the authorization, then
 // the payer, then the holding account.
@@ -164,7 +165,7 @@ func (s *Service) VoidAuthorization(ctx context.Context, authorizationID string)
 		default:
 			return fmt.Errorf("%w: authorization %s is %s", ErrAuthorizationNotOpen, a.ID, a.Status)
 		}
-		a, err = s.void(ctx, tx, a)
+		a, err = s.release(ctx, tx, a, AuthorizationVoided)
 		return err
 	})
 	if err != nil {
@@ -173,7 +174,10 @@ func (s *Service) VoidAuthorization(ctx context.Context, authorizationID string)
 	return a, replayed, nil
 }
 
-func (s *Service) void(ctx context.Context, tx pgx.Tx, a Authorization) (Authorization, error) {
+// release returns an open hold to the payer and closes the authorization
+// with status, which is voided for a void and expired for an expiry. The
+// caller holds the authorization's row lock and has checked it is open.
+func (s *Service) release(ctx context.Context, tx pgx.Tx, a Authorization, status AuthorizationStatus) (Authorization, error) {
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, a.FromAccount); err != nil {
 		return Authorization{}, fmt.Errorf("lock payer: %w", err)
 	}
@@ -197,12 +201,12 @@ func (s *Service) void(ctx context.Context, tx pgx.Tx, a Authorization) (Authori
 	}
 
 	if err := tx.QueryRow(ctx,
-		`UPDATE authorizations SET status = 'voided', release_journal_id = $2, closed_at = now()
-		 WHERE id = $1 RETURNING closed_at`, a.ID, releaseID,
+		`UPDATE authorizations SET status = $3, release_journal_id = $2, closed_at = now()
+		 WHERE id = $1 RETURNING closed_at`, a.ID, releaseID, string(status),
 	).Scan(&a.ClosedAt); err != nil {
 		return Authorization{}, fmt.Errorf("close authorization: %w", err)
 	}
-	a.Status = AuthorizationVoided
+	a.Status = status
 
 	if err := s.enqueueAuthorization(ctx, tx, a); err != nil {
 		return Authorization{}, err

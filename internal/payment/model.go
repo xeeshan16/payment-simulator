@@ -35,12 +35,14 @@ const (
 	EventAuthorizationApproved = "authorization.approved"
 	EventAuthorizationRejected = "authorization.rejected"
 	EventAuthorizationVoided   = "authorization.voided"
+	EventAuthorizationExpired  = "authorization.expired"
 )
 
 // AuthorizationStatus is the state of a two-phase payment. An authorization
 // is decided synchronously, like a payment: it either holds the funds or is
 // rejected. An open hold (authorized) is later closed exactly once, by a
-// capture to the payee or a void back to the payer.
+// capture to the payee, a void back to the payer, or, once it is past its
+// expiry, by the HoldExpirer releasing it back to the payer.
 type AuthorizationStatus string
 
 const (
@@ -48,6 +50,7 @@ const (
 	AuthorizationRejected   AuthorizationStatus = "rejected"
 	AuthorizationCaptured   AuthorizationStatus = "captured"
 	AuthorizationVoided     AuthorizationStatus = "voided"
+	AuthorizationExpired    AuthorizationStatus = "expired"
 )
 
 // Account is a customer account (or the per-currency funding account).
@@ -90,7 +93,7 @@ type Refund struct {
 // capture to the payee (ADR 8). ExpiresAt is set on every hold; a rejected
 // authorization holds nothing and has none. A captured authorization names
 // the payment its capture created, and ClosedAt records when a hold was
-// captured or voided.
+// captured, voided or expired.
 type Authorization struct {
 	ID            string              `json:"id"`
 	FromAccount   string              `json:"from_account"`
@@ -165,11 +168,13 @@ var (
 	// of the payment after its completed refunds.
 	ErrRefundExceedsPayment = errors.New("refund exceeds the amount left to refund")
 	// ErrAuthorizationNotOpen means the authorization holds no funds: it was
-	// rejected, or its hold was already closed the other way (a captured
-	// hold cannot be voided, a voided one cannot be captured).
+	// rejected, or its hold was already closed another way (a captured
+	// hold cannot be voided, a voided one cannot be captured, and an
+	// expired one can be neither).
 	ErrAuthorizationNotOpen = errors.New("authorization does not hold funds")
 	// ErrAuthorizationExpired means the hold is past its expiry, so it can no
-	// longer be captured. It can still be voided.
+	// longer be captured. It can still be voided until the HoldExpirer
+	// releases it.
 	ErrAuthorizationExpired = errors.New("authorization has expired")
 )
 
