@@ -83,6 +83,10 @@ Design decisions and their trade-offs are written up in [`docs/adr`](docs/adr).
 | `GET` | `/v1/payments/{id}` | |
 | `POST` | `/v1/payments/{id}/refunds` | Requires `Idempotency-Key`. `{"amount","reason"}`; full or partial, in the payment's currency, any number of times up to the payment's amount ([ADR 7](docs/adr/0007-refunds-as-new-journals.md)) |
 | `GET` | `/v1/refunds/{id}` | |
+| `POST` | `/v1/authorizations` | Requires `Idempotency-Key`. Same body as a payment; holds the amount from the payer for 7 days ([ADR 8](docs/adr/0008-holds-through-a-holding-account.md)) |
+| `GET` | `/v1/authorizations/{id}` | |
+| `POST` | `/v1/authorizations/{id}/capture` | No body or key. Pays the full held amount to the payee as a completed payment, named by `payment_id` |
+| `POST` | `/v1/authorizations/{id}/void` | No body or key. Releases the hold back to the payer |
 | `GET` | `/healthz` | |
 | `GET` | `/metrics` | Prometheus text format; see [Metrics](#metrics) |
 
@@ -100,9 +104,18 @@ curl -s -XPOST localhost:8080/v1/payments/<payment>/refunds \
 
 A new payment or refund returns `201`; a retry with the same key returns the original body with `200` and `Idempotent-Replayed: true`. Like a payment, a refund the recipient can no longer cover is created with `"status":"rejected"` and `"failure_reason":"insufficient_funds"`, not returned as an error. Payments and refunds share one key namespace, so reusing a payment's key for a refund is a key reuse. The sample notifications consumer tells both sides of the original payment about a completed refund, and only the recipient about a rejected one.
 
+```bash
+curl -s -XPOST localhost:8080/v1/authorizations \
+  -H 'Idempotency-Key: booking-1001' \
+  -d '{"from_account":"<alice>","to_account":"<bob>","amount":2500,"currency":"AED","reference":"booking 1001"}'
+curl -s -XPOST localhost:8080/v1/authorizations/<authorization>/capture
+```
+
+A new authorization returns `201` (`"status":"authorized"` with `expires_at`, or `"rejected"` with `insufficient_funds`), and a retry with the same key replays it like a payment; authorizations share the key namespace with payments and refunds. Capture and void return `200` with the closed authorization. They need no key because the authorization's state makes them idempotent: repeating the call that closed it returns the same body with `Idempotent-Replayed: true` and moves nothing. Holds still open after `expires_at` are released in the background as `expired`.
+
 Account payments are paged with a keyset, not an offset: pass the `next_cursor` of one page as `cursor` to get the next, until a page comes back without one. The cursor is opaque and points just after the last payment returned, so pages stay fast deep into a long history and do not shift or repeat when new payments arrive; payments made after the first page was read show up on a fresh first page.
 
-Errors use one shape: `{"code":"idempotency_key_reused","message":"…"}` with `400` (invalid request, including a bad `limit` or `cursor`), `404`, `409` (a request with the same key is still in progress; retry later), or `422` (currency mismatch, key reuse, `payment_not_refundable` for a rejected payment, `refund_exceeds_payment` for more than is left to refund). Errors do not consume the idempotency key.
+Errors use one shape: `{"code":"idempotency_key_reused","message":"…"}` with `400` (invalid request, including a bad `limit` or `cursor`), `404`, `409` (a request with the same key is still in progress; retry later), or `422` (currency mismatch, key reuse, `payment_not_refundable` for a rejected payment, `refund_exceeds_payment` for more than is left to refund, `authorization_not_open` to capture or void a hold that is rejected or already closed the other way, `authorization_expired` to capture a hold past its expiry). Errors do not consume the idempotency key.
 
 ## Running it
 
@@ -200,6 +213,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics and full and partial refunds are in place; next up are OpenTelemetry tracing across the outbox hop, two-phase payments, and reconciliation. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry) are in place; next up are notifications for authorization outcomes, OpenTelemetry tracing across the outbox hop, and reconciliation. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).

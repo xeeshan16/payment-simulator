@@ -36,7 +36,7 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
   - [x] Service: `AuthorizePayment` and `GetAuthorization`; holds are journals into a per-currency holding account, idempotent, with authorization outbox events ([ADR 8](docs/adr/0008-holds-through-a-holding-account.md))
   - [x] Service: `CaptureAuthorization` (a completed payment from the holding account to the payee) and `VoidAuthorization` (release back to the payer), idempotent by state ([ADR 8](docs/adr/0008-holds-through-a-holding-account.md))
   - [x] Expiry: `HoldExpirer` releases holds past `expires_at` in the background, as `expired` with an `authorization.expired` event ([ADR 8](docs/adr/0008-holds-through-a-holding-account.md))
-  - [ ] HTTP: authorize, capture, void and get, with README API docs
+  - [x] HTTP: `POST /v1/authorizations` (requires `Idempotency-Key`), `GET /v1/authorizations/{id}`, and `POST /v1/authorizations/{id}/capture` and `/void`, with README API docs
   - [ ] Sample consumer: notifications for authorization outcomes
 - [ ] Reconciliation job: recompute balances from the ledger and report drift; simulate a settlement file and match it
 - [x] Pagination: `GET /v1/accounts/{id}/payments` with keyset pagination
