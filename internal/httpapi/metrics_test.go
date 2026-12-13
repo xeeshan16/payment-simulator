@@ -46,6 +46,22 @@ func (notFoundService) GetRefund(context.Context, string) (payment.Refund, error
 	return payment.Refund{}, payment.ErrNotFound
 }
 
+func (notFoundService) AuthorizePayment(context.Context, string, payment.AuthorizePaymentRequest) (payment.Authorization, bool, error) {
+	return payment.Authorization{}, false, payment.ErrNotFound
+}
+
+func (notFoundService) GetAuthorization(context.Context, string) (payment.Authorization, error) {
+	return payment.Authorization{}, payment.ErrNotFound
+}
+
+func (notFoundService) CaptureAuthorization(context.Context, string) (payment.Authorization, bool, error) {
+	return payment.Authorization{}, false, payment.ErrNotFound
+}
+
+func (notFoundService) VoidAuthorization(context.Context, string) (payment.Authorization, bool, error) {
+	return payment.Authorization{}, false, payment.ErrNotFound
+}
+
 // scriptedService returns the next scripted outcome for each CreatePayment.
 type scriptedService struct {
 	notFoundService

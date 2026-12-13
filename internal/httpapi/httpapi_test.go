@@ -325,3 +325,158 @@ func TestRefundErrorResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthorizationLifecycleOverHTTP(t *testing.T) {
+	t.Parallel()
+	c := newClient(t)
+	alice, bob := c.account("alice", 5_000), c.account("bob", 0)
+	body := map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 1_200, "currency": "AED", "reference": "booking 9"}
+
+	var held payment.Authorization
+	resp := c.do("POST", "/v1/authorizations", "hold-9", body, &held)
+	if resp.StatusCode != http.StatusCreated || resp.Header.Get(httpapi.HeaderReplayed) != "" {
+		t.Fatalf("authorize: status %d, replayed header %q", resp.StatusCode, resp.Header.Get(httpapi.HeaderReplayed))
+	}
+	if held.Status != payment.AuthorizationAuthorized || held.Amount != 1_200 || held.ExpiresAt == nil {
+		t.Fatalf("authorization = %+v", held)
+	}
+
+	var replay payment.Authorization
+	resp = c.do("POST", "/v1/authorizations", "hold-9", body, &replay)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(httpapi.HeaderReplayed) != "true" || replay.ID != held.ID {
+		t.Fatalf("retry: status %d, replayed header %q, id %s want %s",
+			resp.StatusCode, resp.Header.Get(httpapi.HeaderReplayed), replay.ID, held.ID)
+	}
+
+	// The held amount is out of the payer's balance and not yet the payee's.
+	var acc payment.Account
+	if c.do("GET", "/v1/accounts/"+alice.ID, "", nil, &acc); acc.Balance != 3_800 {
+		t.Errorf("alice balance while held = %d, want 3800", acc.Balance)
+	}
+
+	path := "/v1/authorizations/" + held.ID
+	var captured payment.Authorization
+	resp = c.do("POST", path+"/capture", "", nil, &captured)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(httpapi.HeaderReplayed) != "" {
+		t.Fatalf("capture: status %d, replayed header %q", resp.StatusCode, resp.Header.Get(httpapi.HeaderReplayed))
+	}
+	if captured.Status != payment.AuthorizationCaptured || captured.PaymentID == "" || captured.ClosedAt == nil {
+		t.Fatalf("captured authorization = %+v", captured)
+	}
+
+	var again payment.Authorization
+	resp = c.do("POST", path+"/capture", "", nil, &again)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(httpapi.HeaderReplayed) != "true" || again.PaymentID != captured.PaymentID {
+		t.Fatalf("repeated capture: status %d, replayed header %q, payment %s want %s",
+			resp.StatusCode, resp.Header.Get(httpapi.HeaderReplayed), again.PaymentID, captured.PaymentID)
+	}
+
+	var fetched payment.Authorization
+	if resp := c.do("GET", path, "", nil, &fetched); resp.StatusCode != http.StatusOK || fetched.Status != payment.AuthorizationCaptured {
+		t.Fatalf("get authorization: status %d, body %+v", resp.StatusCode, fetched)
+	}
+	var p payment.Payment
+	if resp := c.do("GET", "/v1/payments/"+captured.PaymentID, "", nil, &p); resp.StatusCode != http.StatusOK ||
+		p.Status != payment.StatusCompleted || p.Amount != 1_200 {
+		t.Fatalf("captured payment: status %d, body %+v", resp.StatusCode, p)
+	}
+	if c.do("GET", "/v1/accounts/"+bob.ID, "", nil, &acc); acc.Balance != 1_200 {
+		t.Errorf("bob balance after capture = %d, want 1200", acc.Balance)
+	}
+}
+
+func TestVoidOverHTTP(t *testing.T) {
+	t.Parallel()
+	c := newClient(t)
+	alice, bob := c.account("alice", 1_000), c.account("bob", 0)
+	var held payment.Authorization
+	c.do("POST", "/v1/authorizations", "hold-1", map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 700, "currency": "AED"}, &held)
+
+	path := "/v1/authorizations/" + held.ID + "/void"
+	var voided payment.Authorization
+	resp := c.do("POST", path, "", nil, &voided)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(httpapi.HeaderReplayed) != "" || voided.Status != payment.AuthorizationVoided {
+		t.Fatalf("void: status %d, replayed header %q, authorization %+v", resp.StatusCode, resp.Header.Get(httpapi.HeaderReplayed), voided)
+	}
+	resp = c.do("POST", path, "", nil, &voided)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(httpapi.HeaderReplayed) != "true" {
+		t.Fatalf("repeated void: status %d, replayed header %q", resp.StatusCode, resp.Header.Get(httpapi.HeaderReplayed))
+	}
+	var acc payment.Account
+	if c.do("GET", "/v1/accounts/"+alice.ID, "", nil, &acc); acc.Balance != 1_000 {
+		t.Errorf("alice balance after void = %d, want 1000", acc.Balance)
+	}
+}
+
+// A payer who cannot cover the hold gets a rejected authorization, created
+// like any other, not an error.
+func TestRejectedAuthorizationIsCreatedOverHTTP(t *testing.T) {
+	t.Parallel()
+	c := newClient(t)
+	alice, bob := c.account("alice", 100), c.account("bob", 0)
+	var a payment.Authorization
+	resp := c.do("POST", "/v1/authorizations", "hold-big", map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 500, "currency": "AED"}, &a)
+	if resp.StatusCode != http.StatusCreated || a.Status != payment.AuthorizationRejected || a.FailureReason != payment.ReasonInsufficientFunds {
+		t.Fatalf("got status %d, authorization %+v; want 201 rejected %s", resp.StatusCode, a, payment.ReasonInsufficientFunds)
+	}
+}
+
+func TestAuthorizationErrorResponses(t *testing.T) {
+	t.Parallel()
+	pool := testutil.NewDB(t)
+	srv := httptest.NewServer(httpapi.New(payment.NewService(pool, "payments.events"), testutil.Logger(t), metrics.NewRegistry()))
+	t.Cleanup(srv.Close)
+	c := &client{t: t, srv: srv}
+	alice, bob := c.account("alice", 1_000), c.account("bob", 0)
+	hold := func(key string, amount int64) payment.Authorization {
+		t.Helper()
+		var a payment.Authorization
+		c.do("POST", "/v1/authorizations", key, map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": amount, "currency": "AED"}, &a)
+		return a
+	}
+	voided, rejected, stale := hold("h-voided", 10), hold("h-rejected", 5_000), hold("h-stale", 10)
+	c.do("POST", "/v1/authorizations/"+voided.ID+"/void", "", nil, nil)
+	c.do("POST", "/v1/payments", "pay-1", map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 1, "currency": "AED"}, nil)
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE authorizations SET expires_at = now() - interval '1 minute' WHERE id = $1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if voided.Status != payment.AuthorizationAuthorized || rejected.Status != payment.AuthorizationRejected {
+		t.Fatalf("setup: authorizations %s and %s", voided.Status, rejected.Status)
+	}
+	auth := func(a payment.Authorization, op string) string { return "/v1/authorizations/" + a.ID + "/" + op }
+	unknown := "00000000-0000-7000-8000-000000000000"
+	ok := map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 10, "currency": "AED"}
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		key    string
+		body   any
+		status int
+		code   string
+	}{
+		{"missing idempotency key", "POST", "/v1/authorizations", "", ok, 400, "invalid_request"},
+		{"unknown field", "POST", "/v1/authorizations", "a1", map[string]any{"amount": 1, "surprise": true}, 400, "invalid_json"},
+		{"currency mismatch", "POST", "/v1/authorizations", "a2",
+			map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 1, "currency": "USD"}, 422, "currency_mismatch"},
+		{"payment key reused for an authorization", "POST", "/v1/authorizations", "pay-1", ok, 422, "idempotency_key_reused"},
+		{"capture a voided hold", "POST", auth(voided, "capture"), "", nil, 422, "authorization_not_open"},
+		{"void a rejected authorization", "POST", auth(rejected, "void"), "", nil, 422, "authorization_not_open"},
+		{"capture past expiry", "POST", auth(stale, "capture"), "", nil, 422, "authorization_expired"},
+		{"unknown authorization", "GET", "/v1/authorizations/" + unknown, "", nil, 404, "not_found"},
+		{"non-uuid authorization", "GET", "/v1/authorizations/abc", "", nil, 404, "not_found"},
+		{"capture an unknown authorization", "POST", "/v1/authorizations/" + unknown + "/capture", "", nil, 404, "not_found"},
+		{"void an unknown authorization", "POST", "/v1/authorizations/" + unknown + "/void", "", nil, 404, "not_found"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var e struct{ Code string }
+			resp := c.do(tc.method, tc.path, tc.key, tc.body, &e)
+			if resp.StatusCode != tc.status || e.Code != tc.code {
+				t.Errorf("got %d %q, want %d %q", resp.StatusCode, e.Code, tc.status, tc.code)
+			}
+		})
+	}
+}

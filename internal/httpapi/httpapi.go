@@ -17,12 +17,13 @@ import (
 
 const maxBodyBytes = 1 << 16
 
-// HeaderIdempotencyKey is required on POST /v1/payments and
-// POST /v1/payments/{id}/refunds.
+// HeaderIdempotencyKey is required on POST /v1/payments,
+// POST /v1/payments/{id}/refunds and POST /v1/authorizations.
 const HeaderIdempotencyKey = "Idempotency-Key"
 
 // HeaderReplayed is set to "true" when a response is replayed for a retried
-// idempotency key.
+// idempotency key, or for a capture or void of an authorization that the
+// same call already closed.
 const HeaderReplayed = "Idempotent-Replayed"
 
 // Service is the subset of payment.Service the API needs.
@@ -34,6 +35,10 @@ type Service interface {
 	GetPayment(ctx context.Context, id string) (payment.Payment, error)
 	RefundPayment(ctx context.Context, key string, req payment.RefundPaymentRequest) (payment.Refund, bool, error)
 	GetRefund(ctx context.Context, id string) (payment.Refund, error)
+	AuthorizePayment(ctx context.Context, key string, req payment.AuthorizePaymentRequest) (payment.Authorization, bool, error)
+	GetAuthorization(ctx context.Context, id string) (payment.Authorization, error)
+	CaptureAuthorization(ctx context.Context, id string) (payment.Authorization, bool, error)
+	VoidAuthorization(ctx context.Context, id string) (payment.Authorization, bool, error)
 }
 
 // New returns the HTTP handler. It registers the request latency histogram
@@ -58,6 +63,10 @@ func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
 	mux.HandleFunc("GET /v1/payments/{id}", h.getPayment)
 	mux.HandleFunc("POST /v1/payments/{id}/refunds", h.refundPayment)
 	mux.HandleFunc("GET /v1/refunds/{id}", h.getRefund)
+	mux.HandleFunc("POST /v1/authorizations", h.authorizePayment)
+	mux.HandleFunc("GET /v1/authorizations/{id}", h.getAuthorization)
+	mux.HandleFunc("POST /v1/authorizations/{id}/capture", h.closeAuthorization(svc.CaptureAuthorization))
+	mux.HandleFunc("POST /v1/authorizations/{id}/void", h.closeAuthorization(svc.VoidAuthorization))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -225,6 +234,51 @@ func (h *handler) getRefund(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ref)
 }
 
+func (h *handler) authorizePayment(w http.ResponseWriter, r *http.Request) {
+	var req payment.AuthorizePaymentRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	a, replayed, err := h.svc.AuthorizePayment(r.Context(), r.Header.Get(HeaderIdempotencyKey), req)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if replayed {
+		w.Header().Set(HeaderReplayed, "true")
+		status = http.StatusOK
+	}
+	writeJSON(w, status, a)
+}
+
+func (h *handler) getAuthorization(w http.ResponseWriter, r *http.Request) {
+	a, err := h.svc.GetAuthorization(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
+// closeAuthorization serves capture and void. Both take no body and no
+// idempotency key: the authorization's state makes them idempotent (ADR 8),
+// so repeating the call that closed it returns the closed authorization
+// with the replayed header.
+func (h *handler) closeAuthorization(op func(context.Context, string) (payment.Authorization, bool, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		a, replayed, err := op(r.Context(), r.PathValue("id"))
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		if replayed {
+			w.Header().Set(HeaderReplayed, "true")
+		}
+		writeJSON(w, http.StatusOK, a)
+	}
+}
+
 type apiError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -245,6 +299,10 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusUnprocessableEntity, apiError{"payment_not_refundable", err.Error()})
 	case errors.Is(err, payment.ErrRefundExceedsPayment):
 		writeJSON(w, http.StatusUnprocessableEntity, apiError{"refund_exceeds_payment", err.Error()})
+	case errors.Is(err, payment.ErrAuthorizationNotOpen):
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{"authorization_not_open", err.Error()})
+	case errors.Is(err, payment.ErrAuthorizationExpired):
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{"authorization_expired", err.Error()})
 	case errors.Is(err, payment.ErrIdempotencyKeyInProgress):
 		writeJSON(w, http.StatusConflict, apiError{"idempotency_key_in_progress", err.Error()})
 	default:
