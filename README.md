@@ -111,7 +111,7 @@ curl -s -XPOST localhost:8080/v1/authorizations \
 curl -s -XPOST localhost:8080/v1/authorizations/<authorization>/capture
 ```
 
-A new authorization returns `201` (`"status":"authorized"` with `expires_at`, or `"rejected"` with `insufficient_funds`), and a retry with the same key replays it like a payment; authorizations share the key namespace with payments and refunds. Capture and void return `200` with the closed authorization. They need no key because the authorization's state makes them idempotent: repeating the call that closed it returns the same body with `Idempotent-Replayed: true` and moves nothing. Holds still open after `expires_at` are released in the background as `expired`.
+A new authorization returns `201` (`"status":"authorized"` with `expires_at`, or `"rejected"` with `insufficient_funds`), and a retry with the same key replays it like a payment; authorizations share the key namespace with payments and refunds. Capture and void return `200` with the closed authorization. They need no key because the authorization's state makes them idempotent: repeating the call that closed it returns the same body with `Idempotent-Replayed: true` and moves nothing. Holds still open after `expires_at` are released in the background as `expired`. The sample notifications consumer tells the payer about every authorization outcome (held, declined, voided, expired); a capture notifies both sides like any payment.
 
 Account payments are paged with a keyset, not an offset: pass the `next_cursor` of one page as `cursor` to get the next, until a page comes back without one. The cursor is opaque and points just after the last payment returned, so pages stay fast deep into a long history and do not shift or repeat when new payments arrive; payments made after the first page was read show up on a fresh first page.
 
@@ -213,6 +213,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry) are in place; next up are notifications for authorization outcomes, OpenTelemetry tracing across the outbox hop, and reconciliation. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place; next up are OpenTelemetry tracing across the outbox hop, and reconciliation. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).
