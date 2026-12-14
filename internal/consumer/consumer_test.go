@@ -280,6 +280,120 @@ func TestRefundNotifications(t *testing.T) {
 	}
 }
 
+// authorizationEvent builds an authorization event; a rejected authorization
+// carries the payer's insufficient funds as its reason and holds nothing.
+func authorizationEvent(t *testing.T, typ string) (payment.Event, []byte) {
+	t.Helper()
+	expires := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	a := &payment.Authorization{
+		ID: id.New(), FromAccount: id.New(), ToAccount: id.New(),
+		Amount: 4_000, Currency: "AED", ExpiresAt: &expires,
+	}
+	switch typ {
+	case payment.EventAuthorizationApproved:
+		a.Status = payment.AuthorizationAuthorized
+	case payment.EventAuthorizationRejected:
+		a.Status, a.FailureReason, a.ExpiresAt = payment.AuthorizationRejected, payment.ReasonInsufficientFunds, nil
+	case payment.EventAuthorizationVoided:
+		a.Status = payment.AuthorizationVoided
+	case payment.EventAuthorizationExpired:
+		a.Status = payment.AuthorizationExpired
+	}
+	ev := payment.Event{EventID: id.New(), Type: typ, OccurredAt: time.Now().UTC(), Authorization: a}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev, b
+}
+
+// Each authorization outcome notifies the payer and references the
+// authorization, not a payment. A capture is a payment.completed event that
+// notifies both sides and references the payment and its authorization. An
+// authorization event without its authorization is dead-lettered.
+func TestAuthorizationNotifications(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	approved, approvedJSON := authorizationEvent(t, payment.EventAuthorizationApproved)
+	rejected, rejectedJSON := authorizationEvent(t, payment.EventAuthorizationRejected)
+	voided, voidedJSON := authorizationEvent(t, payment.EventAuthorizationVoided)
+	expired, expiredJSON := authorizationEvent(t, payment.EventAuthorizationExpired)
+	malformed, _ := authorizationEvent(t, payment.EventAuthorizationApproved)
+	malformed.Authorization = nil
+	malformedJSON, err := json.Marshal(malformed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, _ := event(t, payment.EventPaymentCompleted)
+	captured.Authorization = &payment.Authorization{
+		ID: id.New(), FromAccount: captured.Payment.FromAccount, ToAccount: captured.Payment.ToAccount,
+		Amount: captured.Payment.Amount, Currency: captured.Payment.Currency,
+		Status: payment.AuthorizationCaptured, PaymentID: captured.Payment.ID,
+	}
+	capturedJSON, err := json.Marshal(captured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel, sentinelJSON := event(t, payment.EventPaymentCompleted)
+
+	h.produce(approvedJSON, rejectedJSON, voidedJSON, expiredJSON, malformedJSON, capturedJSON, sentinelJSON)
+	h.start(consumer.Notifications)
+	h.waitProcessed(sentinel.EventID)
+
+	type note struct{ payment, authorization, account, message string }
+	notes := func(eventID string) []note {
+		t.Helper()
+		rows, err := h.pool.Query(context.Background(),
+			`SELECT coalesce(payment_id::text, ''), coalesce(authorization_id::text, ''), account_id::text, message
+			 FROM notifications WHERE event_id = $1 ORDER BY id`, eventID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (note, error) {
+			var n note
+			err := row.Scan(&n.payment, &n.authorization, &n.account, &n.message)
+			return n, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	for _, tc := range []struct {
+		ev      payment.Event
+		message string
+	}{
+		{approved, "AED 40.00 is on hold for " + approved.Authorization.ToAccount + " until 2026-12-15 09:30 UTC"},
+		{rejected, "Authorization of AED 40.00 to " + rejected.Authorization.ToAccount + " was declined: insufficient_funds"},
+		{voided, "The hold of AED 40.00 for " + voided.Authorization.ToAccount + " was cancelled and the funds released"},
+		{expired, "The hold of AED 40.00 for " + expired.Authorization.ToAccount + " expired and the funds were released"},
+	} {
+		a := tc.ev.Authorization
+		want := []note{{"", a.ID, a.FromAccount, tc.message}}
+		if got := notes(tc.ev.EventID); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s notifications:\n got %v\nwant %v", tc.ev.Type, got, want)
+		}
+	}
+
+	p, a := captured.Payment, captured.Authorization
+	want := []note{
+		{p.ID, a.ID, p.FromAccount, "You sent AED 12.50 to " + p.ToAccount},
+		{p.ID, a.ID, p.ToAccount, "You received AED 12.50 from " + p.FromAccount},
+	}
+	if got := notes(captured.EventID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("capture notifications:\n got %v\nwant %v", got, want)
+	}
+
+	if n := h.count(`SELECT count(*) FROM processed_events WHERE event_id = $1`, malformed.EventID); n != 0 {
+		t.Error("authorization event without an authorization was marked processed")
+	}
+	dl := readDLQ(t, h.cluster, 1)
+	if len(dl) != 1 || string(dl[0].Value) != string(malformedJSON) {
+		t.Errorf("dead-letter topic: got %d records, want the malformed authorization event", len(dl))
+	}
+}
+
 // A transient failure is retried and the event is applied once; a record
 // that cannot be decoded, or keeps failing, is dead-lettered without blocking
 // the records behind it.

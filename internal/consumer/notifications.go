@@ -13,6 +13,10 @@ import (
 // account affected by a payment or refund outcome. It stands in for any
 // downstream side effect (email, push, statement line) that must happen once
 // per event. Refund notifications reference the original payment.
+// Authorization notifications go to the payer, whose spendable funds a hold
+// changes, and reference the authorization; a capture is a payment.completed
+// event and notifies both sides like any payment, referencing the payment
+// and its authorization.
 func Notifications(ctx context.Context, tx pgx.Tx, ev payment.Event) error {
 	p := ev.Payment
 	type note struct{ account, msg string }
@@ -43,13 +47,44 @@ func Notifications(ctx context.Context, tx pgx.Tx, ev payment.Event) error {
 				{p.ToAccount, fmt.Sprintf("Refund of %s to %s was declined: %s", money(r.Amount, r.Currency), p.FromAccount, r.FailureReason)},
 			}
 		}
+	case payment.EventAuthorizationApproved, payment.EventAuthorizationRejected,
+		payment.EventAuthorizationVoided, payment.EventAuthorizationExpired:
+		a := ev.Authorization
+		if a == nil {
+			return fmt.Errorf("%s event %s has no authorization", ev.Type, ev.EventID)
+		}
+		amount := money(a.Amount, a.Currency)
+		var msg string
+		switch ev.Type {
+		case payment.EventAuthorizationApproved:
+			msg = fmt.Sprintf("%s is on hold for %s", amount, a.ToAccount)
+			if a.ExpiresAt != nil {
+				msg += " until " + a.ExpiresAt.UTC().Format("2006-01-02 15:04 MST")
+			}
+		case payment.EventAuthorizationRejected:
+			msg = fmt.Sprintf("Authorization of %s to %s was declined: %s", amount, a.ToAccount, a.FailureReason)
+		case payment.EventAuthorizationVoided:
+			msg = fmt.Sprintf("The hold of %s for %s was cancelled and the funds released", amount, a.ToAccount)
+		case payment.EventAuthorizationExpired:
+			msg = fmt.Sprintf("The hold of %s for %s expired and the funds were released", amount, a.ToAccount)
+		}
+		notes = []note{{a.FromAccount, msg}}
 	default:
 		return nil // unknown event types are ignored, not dead-lettered
 	}
+	// Authorization events carry no payment; a capture carries both.
+	var paymentID, authorizationID *string
+	if p.ID != "" {
+		paymentID = &p.ID
+	}
+	if ev.Authorization != nil {
+		authorizationID = &ev.Authorization.ID
+	}
 	for _, n := range notes {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO notifications (event_id, payment_id, account_id, message) VALUES ($1, $2, $3, $4)`,
-			ev.EventID, p.ID, n.account, n.msg,
+			`INSERT INTO notifications (event_id, payment_id, authorization_id, account_id, message)
+			 VALUES ($1, $2, $3, $4, $5)`,
+			ev.EventID, paymentID, authorizationID, n.account, n.msg,
 		); err != nil {
 			return fmt.Errorf("insert notification: %w", err)
 		}
