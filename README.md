@@ -169,6 +169,16 @@ go run ./cmd/dlqreplay -event-id 0193f6c2-...,0193f6c3-...  # replay selected ev
 
 Brokers and topics default to `PAYSIM_KAFKA_BROKERS`, `PAYSIM_TOPIC` and `PAYSIM_DLQ_TOPIC`. The command exits non-zero if any requested event id is not in the dead-letter topic. Replaying a record that cannot be decoded sends it straight back to the DLQ, so select events by id unless the whole topic is known to be fixable.
 
+## Reconciling the ledger
+
+The ledger is the source of truth and `accounts.balance` is a cache of it. `cmd/reconcile` recomputes every balance from `ledger_entries` and reports accounts whose cached balance has drifted, journals whose entries do not sum to zero, and currencies whose entries do not sum to zero (a journal that balances but mixes currencies). It reads one repeatable-read snapshot and writes nothing, so it can run against a live database: balances and entries are written in the same transaction, so an in-flight payment never shows up as drift.
+
+```bash
+PAYSIM_DATABASE_URL=postgres://postgres:postgres@localhost:5432/paysim?sslmode=disable go run ./cmd/reconcile
+```
+
+Each finding is one line, such as `balance drift: account=... kind=customer currency=AED balance=105 ledger=100 diff=+5`, followed by a summary line with the number of accounts and journals checked. The command exits non-zero when it finds any, so it can run as a scheduled check. It reports and never corrects: a drift means a bug or a manual edit to investigate, not a number to overwrite.
+
 ## Load testing
 
 `cmd/loadgen` opens a fresh set of synthetic accounts on a running simulator, then sends concurrent `POST /v1/payments` requests (each with a unique `Idempotency-Key`) and reports throughput, p50/p95/p99/max latency and outcomes (`completed`, `rejected`, `http_<status>`, `transport_error`):
@@ -201,7 +211,8 @@ To reproduce, trigger the workflow from the Actions tab (duration and workers ar
 cmd/paysim            wiring: config, HTTP server, relay, pruners, hold expirer, consumer, graceful shutdown
 cmd/loadgen           HTTP load generator: concurrent transfers, hot-account skew, latency percentiles
 cmd/dlqreplay         re-publish selected dead-lettered records to the main topic
-internal/payment      accounts, transfers, two-phase holds and their expiry, ledger, idempotency and key expiry, outbox writes
+cmd/reconcile         recompute balances from the ledger and report drift
+internal/payment      accounts, transfers, two-phase holds and their expiry, ledger and its reconciliation, idempotency and key expiry, outbox writes
 internal/outbox       relay: claim → publish → mark published; pruner for published rows; lag monitor
 internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ; retry and DLQ metrics
 internal/dlq          dead-letter replay: read the DLQ to its end, select, re-publish
@@ -213,6 +224,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place; next up are OpenTelemetry tracing across the outbox hop, and reconciliation. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is a ledger reconciliation check. Next up are OpenTelemetry tracing across the outbox hop, and matching a simulated settlement file. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).
