@@ -179,6 +179,18 @@ PAYSIM_DATABASE_URL=postgres://postgres:postgres@localhost:5432/paysim?sslmode=d
 
 Each finding is one line, such as `balance drift: account=... kind=customer currency=AED balance=105 ledger=100 diff=+5`, followed by a summary line with the number of accounts and journals checked. The command exits non-zero when it finds any, so it can run as a scheduled check. It reports and never corrects: a drift means a bug or a manual edit to investigate, not a number to overwrite.
 
+## Matching a settlement file
+
+A processor reports what it settled each day in a settlement file, and that file has to agree with the ledger. `cmd/settlement generate` simulates one for a UTC day from the `payments` table: a `payment_id,currency,amount` CSV with a line for every payment completed that day (amounts in minor units; rejected payments moved no money and are left out, and a captured authorization appears as the payment its capture created). `cmd/settlement match` reads a file and compares each line with what the ledger journalled for that day's completed payments, the amount credited and the currency of the credited account:
+
+```bash
+export PAYSIM_DATABASE_URL=postgres://postgres:postgres@localhost:5432/paysim?sslmode=disable
+go run ./cmd/settlement generate -day 2026-12-16 -out settlement-2026-12-16.csv
+go run ./cmd/settlement match -day 2026-12-16 -file settlement-2026-12-16.csv
+```
+
+`-day` defaults to yesterday. Each finding is one line: `unmatched` (a line naming no payment completed in the ledger that day), `missing` (a completed payment the file leaves out), `mismatched` (currency or amount differ, such as `mismatched: payment=... file=AED 45 ledger=AED 40`) or `duplicate` (a payment repeated in the file), followed by a summary. `match` exits non-zero when it finds any, and rejects a malformed file outright, naming the line, rather than matching part of it. Refunds are journals of their own and do not change what a payment settled. Both subcommands only read the database.
+
 ## Load testing
 
 `cmd/loadgen` opens a fresh set of synthetic accounts on a running simulator, then sends concurrent `POST /v1/payments` requests (each with a unique `Idempotency-Key`) and reports throughput, p50/p95/p99/max latency and outcomes (`completed`, `rejected`, `http_<status>`, `transport_error`):
@@ -212,7 +224,8 @@ cmd/paysim            wiring: config, HTTP server, relay, pruners, hold expirer,
 cmd/loadgen           HTTP load generator: concurrent transfers, hot-account skew, latency percentiles
 cmd/dlqreplay         re-publish selected dead-lettered records to the main topic
 cmd/reconcile         recompute balances from the ledger and report drift
-internal/payment      accounts, transfers, two-phase holds and their expiry, ledger and its reconciliation, idempotency and key expiry, outbox writes
+cmd/settlement        generate a simulated daily settlement file and match it against the ledger
+internal/payment      accounts, transfers, two-phase holds and their expiry, ledger and its reconciliation, settlement matching, idempotency and key expiry, outbox writes
 internal/outbox       relay: claim → publish → mark published; pruner for published rows; lag monitor
 internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ; retry and DLQ metrics
 internal/dlq          dead-letter replay: read the DLQ to its end, select, re-publish
@@ -224,6 +237,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is a ledger reconciliation check. Next up are OpenTelemetry tracing across the outbox hop, and matching a simulated settlement file. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. Next up are OpenTelemetry tracing across the outbox hop, and an OpenAPI spec checked in CI. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).

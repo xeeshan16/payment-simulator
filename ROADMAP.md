@@ -38,9 +38,9 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
   - [x] Expiry: `HoldExpirer` releases holds past `expires_at` in the background, as `expired` with an `authorization.expired` event ([ADR 8](docs/adr/0008-holds-through-a-holding-account.md))
   - [x] HTTP: `POST /v1/authorizations` (requires `Idempotency-Key`), `GET /v1/authorizations/{id}`, and `POST /v1/authorizations/{id}/capture` and `/void`, with README API docs
   - [x] Sample consumer: notifications for authorization outcomes
-- [ ] Reconciliation job: recompute balances from the ledger and report drift; simulate a settlement file and match it
+- [x] Reconciliation job: recompute balances from the ledger and report drift; simulate a settlement file and match it
   - [x] `cmd/reconcile`: recompute every balance from the ledger in one read-only snapshot; report balance drift, unbalanced journals and per-currency imbalances; exit non-zero on drift
-  - [ ] Settlement file: generate a simulated settlement file for a day's completed payments, match it against the ledger and report unmatched and mismatched lines
+  - [x] `cmd/settlement`: generate a simulated settlement file for a UTC day's completed payments, match it against the ledger and report unmatched, missing, mismatched and duplicate lines; exit non-zero on any
 - [x] Pagination: `GET /v1/accounts/{id}/payments` with keyset pagination
 
 ### Quality
