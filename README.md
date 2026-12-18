@@ -158,6 +158,12 @@ Without `PAYSIM_TEST_DATABASE_URL`, integration tests are skipped rather than fa
 
 The route label is the pattern, not the path, so ids in URLs do not create new series. `paysim_payments_total` counts payments decided by `POST /v1/payments` in this process; idempotent replays and requests rejected before a payment is created (validation, unknown account, key reuse) are not counted, and both statuses are exported at zero from the first scrape. `paysim_outbox_lag_seconds` is the age of the oldest unpublished outbox event by the database clock, sampled every 5 seconds, and `0` when nothing is waiting; a value that keeps growing means the relay is behind or cannot reach Kafka. `paysim_consumer_retries_total` counts failed handling attempts that will be tried again, after a backoff or when a paused partition resumes; a record that fails `MaxAttempts` times and is dead-lettered adds one less than its attempts, and duplicate deliveries are not failures. `paysim_consumer_dead_lettered_total` counts records actually published to the dead-letter topic, including ones that could not be decoded. Both are exported at zero from the first scrape; a rising dead-letter count means records need a look and possibly a [replay](#replaying-dead-lettered-events).
 
+## Trace context
+
+A request may carry a [W3C `traceparent`](https://www.w3.org/TR/trace-context/) header. It is stored with the outbox event the request writes, published as a `traceparent` Kafka header, and put back into the context of the consumer's handler, so a trace started by the client can be followed across the outbox hop. The consumer's retry and dead-letter log lines carry its `trace_id`, and dead-lettered and replayed records keep the header.
+
+The simulator does not record spans yet, so it forwards the caller's value as it is and never starts a trace of its own. A malformed or repeated header is ignored and the request is processed normally; `tracestate` is not forwarded. Events written by background jobs, such as hold expiry, have no trace context.
+
 ## Replaying dead-lettered events
 
 Once the cause of a dead-lettered event is fixed, `cmd/dlqreplay` re-publishes it to the main topic. It reads the dead-letter topic up to its current end, selects records by event id (from the `event-id` header, or the payload's `event_id` when the header is missing) or takes them all, and publishes each with its original key, value and headers, minus the `dlq-*` diagnostics and plus a `dlq-replayed-from` header naming the dead-letter record. The key keeps the record on its original partition, and the consumer's `processed_events` dedupe means a replayed event is applied at most once, even if it is replayed twice. Dead-letter records are left in place.
@@ -232,11 +238,12 @@ internal/dlq          dead-letter replay: read the DLQ to its end, select, re-pu
 internal/kafka        franz-go publisher
 internal/httpapi      JSON/HTTP handlers, error mapping, request and payment metrics
 internal/metrics      dependency-free metrics registry, Prometheus text exposition
+internal/tracectx     W3C trace context: parse traceparent, carry it in a context
 internal/db           pool + embedded SQL migrations
 ```
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. Next up are OpenTelemetry tracing across the outbox hop, and an OpenAPI spec checked in CI. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. Next up are OpenTelemetry spans on top of it, and an OpenAPI spec checked in CI. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).

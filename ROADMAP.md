@@ -26,6 +26,8 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 
 ### Operability
 - [ ] OpenTelemetry tracing, with trace context propagated through the outbox into Kafka headers and continued in the consumer
+  - [x] Propagation: accept a W3C `traceparent` over HTTP, store it with the outbox event, publish it as a Kafka header and carry it in the consumer's handler context and logs
+  - [ ] Spans: record and export HTTP, relay publish and consumer spans with the OpenTelemetry SDK, parented by the propagated context
 
 ### Payments domain
 - [x] Refunds: full and partial, as new journals referencing the original payment; never mutate the original entries
