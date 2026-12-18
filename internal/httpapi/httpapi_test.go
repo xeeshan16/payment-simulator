@@ -480,3 +480,58 @@ func TestAuthorizationErrorResponses(t *testing.T) {
 		})
 	}
 }
+
+// A payment's outbox event records the caller's traceparent; a malformed one
+// is ignored without failing the request.
+func TestTraceparentReachesOutbox(t *testing.T) {
+	t.Parallel()
+	pool := testutil.NewDB(t)
+	srv := httptest.NewServer(httpapi.New(payment.NewService(pool, "payments.events"), testutil.Logger(t), metrics.NewRegistry()))
+	t.Cleanup(srv.Close)
+	c := &client{t: t, srv: srv}
+	alice, bob := c.account("alice", 100), c.account("bob", 0)
+
+	const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		want    string
+	}{
+		{"valid", []string{traceparent}, traceparent},
+		{"missing", nil, ""},
+		{"malformed", []string{"not-a-trace"}, ""},
+		{"repeated", []string{traceparent, traceparent}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 10, "currency": "AED"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest("POST", srv.URL+"/v1/payments", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(httpapi.HeaderIdempotencyKey, tc.name)
+			for _, v := range tc.headers {
+				req.Header.Add("traceparent", v)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var p payment.Payment
+			if err := json.NewDecoder(resp.Body).Decode(&p); err != nil || resp.StatusCode != http.StatusCreated {
+				t.Fatalf("create payment: status %d, err %v", resp.StatusCode, err)
+			}
+			var got string
+			if err := pool.QueryRow(context.Background(),
+				`SELECT COALESCE(traceparent, '') FROM outbox_events WHERE msg_key = $1`, p.ID).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("outbox traceparent = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/xeeshan16/payment-simulator/internal/outbox"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 	"github.com/xeeshan16/payment-simulator/internal/testutil"
+	"github.com/xeeshan16/payment-simulator/internal/tracectx"
 )
 
 const topic = "payments.events"
@@ -141,6 +142,70 @@ func TestFailedPublishIsRetried(t *testing.T) {
 	}
 	if len(pub.got) != 3 || pub.got[0].Topic != topic {
 		t.Fatalf("unexpected messages: %+v", pub.got)
+	}
+}
+
+// The trace context of the request that wrote an event is published as the
+// record's traceparent header; an event without one gets no such header.
+func TestTraceContextIsPublishedAsHeader(t *testing.T) {
+	t.Parallel()
+	pool := testutil.NewDB(t)
+	ctx := context.Background()
+	svc := payment.NewService(pool, topic)
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, topic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cluster.Close()
+	producer, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer producer.Close()
+
+	const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	parent, ok := tracectx.Parse(traceparent)
+	if !ok {
+		t.Fatal("traceparent did not parse")
+	}
+	alice, _ := svc.OpenAccount(ctx, payment.OpenAccountRequest{Owner: "alice", Currency: "AED", OpeningBalance: 100})
+	bob, _ := svc.OpenAccount(ctx, payment.OpenAccountRequest{Owner: "bob", Currency: "AED"})
+	want := map[string]string{} // payment id to traceparent header
+	for key, reqCtx := range map[string]context.Context{
+		"traced":   tracectx.NewContext(ctx, parent),
+		"untraced": ctx,
+	} {
+		p, _, err := svc.CreatePayment(reqCtx, key, payment.CreatePaymentRequest{
+			FromAccount: alice.ID, ToAccount: bob.ID, Amount: 10, Currency: "AED",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[p.ID] = tracectx.FromContext(reqCtx).String()
+	}
+
+	r := outbox.NewRelay(pool, kafka.Publisher{Client: producer}, 10, time.Millisecond, testutil.Logger(t))
+	if n, err := r.RunOnce(ctx); err != nil || n != 2 {
+		t.Fatalf("want 2 published, got n=%d err=%v", n, err)
+	}
+	recs := consumeAll(t, cluster, topic, 2)
+	if len(recs) != 2 {
+		t.Fatalf("got %d records, want 2", len(recs))
+	}
+	for _, rec := range recs {
+		var got []string
+		for _, h := range rec.Headers {
+			if h.Key == tracectx.Header {
+				got = append(got, string(h.Value))
+			}
+		}
+		w := want[string(rec.Key)]
+		if w == "" && len(got) != 0 {
+			t.Errorf("untraced event has traceparent headers %q", got)
+		}
+		if w != "" && (len(got) != 1 || got[0] != w) {
+			t.Errorf("traced event has traceparent headers %q, want one %q", got, w)
+		}
 	}
 }
 

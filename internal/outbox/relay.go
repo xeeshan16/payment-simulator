@@ -22,6 +22,9 @@ type Message struct {
 	Key     string
 	Value   []byte
 	EventID string
+	// TraceParent is the W3C trace context of the request that wrote the
+	// event, or "" when there is none.
+	TraceParent string
 }
 
 // Publisher sends a batch and returns only once every message is durably
@@ -57,7 +60,7 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	published := 0
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx,
-			`SELECT id, event_id, topic, msg_key, payload::text FROM outbox_events
+			`SELECT id, event_id, topic, msg_key, payload::text, COALESCE(traceparent, '') FROM outbox_events
 			 WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, r.batchSize)
 		if err != nil {
 			return fmt.Errorf("claim batch: %w", err)
@@ -68,7 +71,7 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 			var rowID int64
 			var m Message
 			var payload string
-			if err := rows.Scan(&rowID, &m.EventID, &m.Topic, &m.Key, &payload); err != nil {
+			if err := rows.Scan(&rowID, &m.EventID, &m.Topic, &m.Key, &payload, &m.TraceParent); err != nil {
 				rows.Close()
 				return err
 			}

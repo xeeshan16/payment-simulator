@@ -20,6 +20,7 @@ import (
 	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 	"github.com/xeeshan16/payment-simulator/internal/testutil"
+	"github.com/xeeshan16/payment-simulator/internal/tracectx"
 )
 
 const (
@@ -544,4 +545,34 @@ func header(r *kgo.Record, key string) string {
 		}
 	}
 	return ""
+}
+
+// The handler's context carries the trace from the record's traceparent
+// header; a malformed header is ignored and the event still handled.
+func TestHandlerContextCarriesTraceContext(t *testing.T) {
+	t.Parallel()
+	const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	for _, tc := range []struct{ name, header, want string }{
+		{"valid", traceparent, traceparent},
+		{"malformed", "not-a-trace", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			got := make(chan string, 1)
+			h.start(func(ctx context.Context, _ pgx.Tx, _ payment.Event) error {
+				got <- tracectx.FromContext(ctx).String()
+				return nil
+			})
+			ev, value := event(t, payment.EventPaymentCompleted)
+			rec := &kgo.Record{Topic: topic, Value: value, Headers: []kgo.RecordHeader{{Key: tracectx.Header, Value: []byte(tc.header)}}}
+			if err := h.prod.ProduceSync(context.Background(), rec).FirstErr(); err != nil {
+				t.Fatal(err)
+			}
+			h.waitProcessed(ev.EventID)
+			if g := <-got; g != tc.want {
+				t.Errorf("handler saw traceparent %q, want %q", g, tc.want)
+			}
+		})
+	}
 }

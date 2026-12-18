@@ -184,17 +184,7 @@ func (s *Service) enqueueRefund(ctx context.Context, tx pgx.Tx, p Payment, r Ref
 	if r.Status == StatusRejected {
 		ev.Type = EventRefundRejected
 	}
-	payload, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`INSERT INTO outbox_events (event_id, topic, msg_key, payload) VALUES ($1, $2, $3, $4)`,
-		ev.EventID, s.topic, p.ID, payload)
-	if err != nil {
-		return fmt.Errorf("insert outbox event: %w", err)
-	}
-	return nil
+	return s.insertEvent(ctx, tx, p.ID, ev)
 }
 
 // GetRefund returns a refund by id.

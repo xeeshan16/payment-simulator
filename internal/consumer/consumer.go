@@ -22,12 +22,14 @@ import (
 	"github.com/xeeshan16/payment-simulator/internal/dlq"
 	"github.com/xeeshan16/payment-simulator/internal/id"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
+	"github.com/xeeshan16/payment-simulator/internal/tracectx"
 )
 
 // Handler applies an event's side effects inside tx. Returning an error rolls
 // the transaction back, including the processed-event marker, so the event is
 // retried. Wrap ErrUnavailable into the error when a dependency the handler
-// calls is down, so the record is held back instead of dead-lettered.
+// calls is down, so the record is held back instead of dead-lettered. ctx
+// carries the record's trace context, if it has one (see package tracectx).
 type Handler func(ctx context.Context, tx pgx.Tx, ev payment.Event) error
 
 // ErrUnavailable marks an infrastructure failure: the record is fine, but
@@ -228,6 +230,7 @@ func (c *Consumer) Process(ctx context.Context, rec *kgo.Record) error {
 }
 
 func (c *Consumer) process(ctx context.Context, rec *kgo.Record, maxAttempts int) error {
+	ctx = withTraceContext(ctx, rec)
 	var ev payment.Event
 	if err := json.Unmarshal(rec.Value, &ev); err != nil {
 		return c.deadLetter(ctx, rec, fmt.Errorf("decode event: %w", err))
@@ -254,13 +257,35 @@ func (c *Consumer) process(ctx context.Context, rec *kgo.Record, maxAttempts int
 			return c.deadLetter(ctx, rec, fmt.Errorf("after %d attempts: %w", attempt, err))
 		}
 		c.cfg.Metrics.retried(c.cfg.Name)
-		c.log.Warn("event handling failed; retrying", "event_id", ev.EventID, "attempt", attempt, "err", err)
+		c.logger(ctx).Warn("event handling failed; retrying", "event_id", ev.EventID, "attempt", attempt, "err", err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(c.cfg.Backoff * time.Duration(attempt)):
 		}
 	}
+}
+
+// withTraceContext returns ctx carrying the trace context from the record's
+// traceparent header; a missing or malformed header leaves ctx as it is.
+func withTraceContext(ctx context.Context, rec *kgo.Record) context.Context {
+	for _, h := range rec.Headers {
+		if h.Key == tracectx.Header {
+			if p, ok := tracectx.Parse(string(h.Value)); ok {
+				return tracectx.NewContext(ctx, p)
+			}
+			return ctx
+		}
+	}
+	return ctx
+}
+
+// logger adds the trace id carried by ctx, if any, to the consumer's logger.
+func (c *Consumer) logger(ctx context.Context) *slog.Logger {
+	if traceID := tracectx.FromContext(ctx).TraceID(); traceID != "" {
+		return c.log.With("trace_id", traceID)
+	}
+	return c.log
 }
 
 // isInfrastructure reports whether err means a dependency is down rather than
@@ -303,7 +328,7 @@ func (c *Consumer) applyOnce(ctx context.Context, ev payment.Event) error {
 }
 
 func (c *Consumer) deadLetter(ctx context.Context, rec *kgo.Record, cause error) error {
-	c.log.Error("dead-lettering record", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "err", cause)
+	c.logger(ctx).Error("dead-lettering record", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "err", cause)
 	dead := &kgo.Record{
 		Topic: c.cfg.DLQTopic,
 		Key:   rec.Key,

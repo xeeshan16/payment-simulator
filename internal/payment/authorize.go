@@ -182,17 +182,7 @@ func (s *Service) enqueueAuthorization(ctx context.Context, tx pgx.Tx, a Authori
 	default:
 		return fmt.Errorf("no authorization event for status %s", a.Status)
 	}
-	payload, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`INSERT INTO outbox_events (event_id, topic, msg_key, payload) VALUES ($1, $2, $3, $4)`,
-		ev.EventID, s.topic, a.ID, payload)
-	if err != nil {
-		return fmt.Errorf("insert outbox event: %w", err)
-	}
-	return nil
+	return s.insertEvent(ctx, tx, a.ID, ev)
 }
 
 // GetAuthorization returns an authorization by id.

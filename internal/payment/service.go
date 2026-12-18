@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xeeshan16/payment-simulator/internal/id"
+	"github.com/xeeshan16/payment-simulator/internal/tracectx"
 )
 
 // MaxIdempotencyKeyLen bounds the Idempotency-Key header.
@@ -312,15 +313,22 @@ func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, p Payment) error {
 	if p.Status == StatusRejected {
 		ev.Type = EventPaymentRejected
 	}
+	// Keyed by payment id: every event for one payment lands on the same
+	// partition, so consumers see a payment's events in order.
+	return s.insertEvent(ctx, tx, p.ID, ev)
+}
+
+// insertEvent writes ev to the outbox under key, with the trace context of the
+// request that caused it, if any.
+func (s *Service) insertEvent(ctx context.Context, tx pgx.Tx, key string, ev Event) error {
 	payload, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	// Keyed by payment id: every event for one payment lands on the same
-	// partition, so consumers see a payment's events in order.
 	_, err = tx.Exec(ctx,
-		`INSERT INTO outbox_events (event_id, topic, msg_key, payload) VALUES ($1, $2, $3, $4)`,
-		ev.EventID, s.topic, p.ID, payload)
+		`INSERT INTO outbox_events (event_id, topic, msg_key, payload, traceparent)
+		 VALUES ($1, $2, $3, $4, NULLIF($5, ''))`,
+		ev.EventID, s.topic, key, payload, tracectx.FromContext(ctx).String())
 	if err != nil {
 		return fmt.Errorf("insert outbox event: %w", err)
 	}

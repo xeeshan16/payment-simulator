@@ -13,6 +13,7 @@ import (
 
 	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
+	"github.com/xeeshan16/payment-simulator/internal/tracectx"
 )
 
 const maxBodyBytes = 1 << 16
@@ -89,6 +90,7 @@ const unmatchedRoute = "unmatched"
 func instrument(mux *http.ServeMux, latency *metrics.HistogramVec) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		r = withTraceContext(r)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		mux.ServeHTTP(rec, r)
 		route := r.Pattern
@@ -97,6 +99,21 @@ func instrument(mux *http.ServeMux, latency *metrics.HistogramVec) http.Handler 
 		}
 		latency.Observe(time.Since(start).Seconds(), route, strconv.Itoa(rec.status))
 	})
+}
+
+// withTraceContext returns r with the caller's W3C trace context in its
+// context, so events the request writes carry it. A malformed header, or more
+// than one, is ignored.
+func withTraceContext(r *http.Request) *http.Request {
+	values := r.Header.Values(tracectx.Header)
+	if len(values) != 1 {
+		return r
+	}
+	p, ok := tracectx.Parse(values[0])
+	if !ok {
+		return r
+	}
+	return r.WithContext(tracectx.NewContext(r.Context(), p))
 }
 
 // statusRecorder captures the status code written by a handler.

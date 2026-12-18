@@ -2,7 +2,6 @@ package payment
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -123,17 +122,7 @@ func (s *Service) capture(ctx context.Context, tx pgx.Tx, a Authorization) (Auth
 // rides along so consumers can tell a capture from a direct payment.
 func (s *Service) enqueueCapture(ctx context.Context, tx pgx.Tx, p Payment, a Authorization) error {
 	ev := Event{EventID: id.New(), Type: EventPaymentCompleted, OccurredAt: p.CreatedAt, Payment: p, Authorization: &a}
-	payload, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`INSERT INTO outbox_events (event_id, topic, msg_key, payload) VALUES ($1, $2, $3, $4)`,
-		ev.EventID, s.topic, p.ID, payload)
-	if err != nil {
-		return fmt.Errorf("insert outbox event: %w", err)
-	}
-	return nil
+	return s.insertEvent(ctx, tx, p.ID, ev)
 }
 
 // VoidAuthorization releases a hold: the full held amount moves from the

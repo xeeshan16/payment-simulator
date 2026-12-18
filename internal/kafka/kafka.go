@@ -8,6 +8,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/xeeshan16/payment-simulator/internal/outbox"
+	"github.com/xeeshan16/payment-simulator/internal/tracectx"
 )
 
 // HeaderEventID carries the event id so consumers can deduplicate without
@@ -22,7 +23,8 @@ type Publisher struct {
 	Client *kgo.Client
 }
 
-// Publish implements outbox.Publisher.
+// Publish implements outbox.Publisher. A message with a trace context carries
+// it in the traceparent header.
 func (p Publisher) Publish(ctx context.Context, msgs []outbox.Message) error {
 	recs := make([]*kgo.Record, len(msgs))
 	for i, m := range msgs {
@@ -31,6 +33,9 @@ func (p Publisher) Publish(ctx context.Context, msgs []outbox.Message) error {
 			Key:     []byte(m.Key),
 			Value:   m.Value,
 			Headers: []kgo.RecordHeader{{Key: HeaderEventID, Value: []byte(m.EventID)}},
+		}
+		if m.TraceParent != "" {
+			recs[i].Headers = append(recs[i].Headers, kgo.RecordHeader{Key: tracectx.Header, Value: []byte(m.TraceParent)})
 		}
 	}
 	return p.Client.ProduceSync(ctx, recs...).FirstErr()
