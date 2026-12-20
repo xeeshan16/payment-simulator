@@ -46,6 +46,6 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 - [x] Pagination: `GET /v1/accounts/{id}/payments` with keyset pagination
 
 ### Quality
-- [ ] OpenAPI spec for the HTTP API, checked in CI against the handlers
+- [x] OpenAPI spec for the HTTP API, checked in CI against the handlers: served at `GET /openapi.json`; routes, schemas and integration-test traffic must match it
 - [ ] Fuzz test for request validation and the idempotency hash
 - [ ] Unit tests for the HTTP layer with a fake service (no database), alongside the existing integration tests

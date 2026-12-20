@@ -89,6 +89,9 @@ Design decisions and their trade-offs are written up in [`docs/adr`](docs/adr).
 | `POST` | `/v1/authorizations/{id}/void` | No body or key. Releases the hold back to the payer |
 | `GET` | `/healthz` | |
 | `GET` | `/metrics` | Prometheus text format; see [Metrics](#metrics) |
+| `GET` | `/openapi.json` | [OpenAPI 3.1 document](internal/httpapi/openapi.json) for this API |
+
+The OpenAPI document is written by hand and checked by the tests, so it fails CI when it drifts from the handlers: its paths must be exactly the registered routes, its schemas must list the fields of the Go types they describe, and the integration tests' requests and responses are validated against it.
 
 ```bash
 curl -s -XPOST localhost:8080/v1/payments \
@@ -236,7 +239,7 @@ internal/outbox       relay: claim → publish → mark published; pruner for pu
 internal/consumer     at-least-once consumer with dedupe, retries, partition pause, DLQ; retry and DLQ metrics
 internal/dlq          dead-letter replay: read the DLQ to its end, select, re-publish
 internal/kafka        franz-go publisher
-internal/httpapi      JSON/HTTP handlers, error mapping, request and payment metrics
+internal/httpapi      JSON/HTTP handlers, error mapping, OpenAPI document, request and payment metrics
 internal/metrics      dependency-free metrics registry, Prometheus text exposition
 internal/tracectx     W3C trace context: parse traceparent, carry it in a context
 internal/db           pool + embedded SQL migrations
@@ -244,6 +247,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. Next up are OpenTelemetry spans on top of it, and an OpenAPI spec checked in CI. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. An OpenAPI document describes the HTTP API and is checked against the handlers in CI. Next up are OpenTelemetry spans on top of the propagated trace context, and fuzz tests for request validation. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).
