@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,6 +32,8 @@ func newClient(t *testing.T) *client {
 	return &client{t: t, srv: srv}
 }
 
+// do sends a request and decodes the response into out. Every exchange is
+// also checked against the OpenAPI document.
 func (c *client) do(method, path, key string, body any, out any) *http.Response {
 	c.t.Helper()
 	var buf bytes.Buffer
@@ -41,6 +44,7 @@ func (c *client) do(method, path, key string, body any, out any) *http.Response 
 			c.t.Fatal(err)
 		}
 	}
+	sent := bytes.Clone(buf.Bytes())
 	req, err := http.NewRequest(method, c.srv.URL+path, &buf)
 	if err != nil {
 		c.t.Fatal(err)
@@ -53,8 +57,15 @@ func (c *client) do(method, path, key string, body any, out any) *http.Response 
 		c.t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	received, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := loadSpec(c.t).checkExchange(req, sent, resp, received); err != nil {
+		c.t.Errorf("%s %s: does not match openapi.json: %v", method, path, err)
+	}
 	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		if err := json.Unmarshal(received, out); err != nil {
 			c.t.Fatalf("%s %s: decode response: %v", method, path, err)
 		}
 	}
