@@ -3,6 +3,7 @@ package httpapi
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,27 +58,52 @@ func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
 	}
 	h := &handler{svc: svc, log: log, payments: payments}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/accounts", h.openAccount)
-	mux.HandleFunc("GET /v1/accounts/{id}", h.getAccount)
-	mux.HandleFunc("GET /v1/accounts/{id}/payments", h.listAccountPayments)
-	mux.HandleFunc("POST /v1/payments", h.createPayment)
-	mux.HandleFunc("GET /v1/payments/{id}", h.getPayment)
-	mux.HandleFunc("POST /v1/payments/{id}/refunds", h.refundPayment)
-	mux.HandleFunc("GET /v1/refunds/{id}", h.getRefund)
-	mux.HandleFunc("POST /v1/authorizations", h.authorizePayment)
-	mux.HandleFunc("GET /v1/authorizations/{id}", h.getAuthorization)
-	mux.HandleFunc("POST /v1/authorizations/{id}/capture", h.closeAuthorization(svc.CaptureAuthorization))
-	mux.HandleFunc("POST /v1/authorizations/{id}/void", h.closeAuthorization(svc.VoidAuthorization))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-	mux.Handle("GET /metrics", reg.Handler())
+	for _, rt := range h.routes(reg) {
+		mux.HandleFunc(rt.pattern, rt.serve)
+	}
 	return instrument(mux, reg.NewHistogramVec(
 		"paysim_http_request_duration_seconds",
 		"HTTP request latency by route pattern and status code.",
 		metrics.DefaultLatencyBuckets,
 		"route", "code",
 	))
+}
+
+// openAPI describes every route below. It is maintained by hand; the package
+// tests fail when it disagrees with the handlers.
+//
+//go:embed openapi.json
+var openAPI []byte
+
+type route struct {
+	pattern string
+	serve   http.HandlerFunc
+}
+
+// routes is every route the API serves. A ServeMux cannot list its patterns,
+// so they are kept as data for the OpenAPI document to be checked against.
+func (h *handler) routes(reg *metrics.Registry) []route {
+	return []route{
+		{"POST /v1/accounts", h.openAccount},
+		{"GET /v1/accounts/{id}", h.getAccount},
+		{"GET /v1/accounts/{id}/payments", h.listAccountPayments},
+		{"POST /v1/payments", h.createPayment},
+		{"GET /v1/payments/{id}", h.getPayment},
+		{"POST /v1/payments/{id}/refunds", h.refundPayment},
+		{"GET /v1/refunds/{id}", h.getRefund},
+		{"POST /v1/authorizations", h.authorizePayment},
+		{"GET /v1/authorizations/{id}", h.getAuthorization},
+		{"POST /v1/authorizations/{id}/capture", h.closeAuthorization(h.svc.CaptureAuthorization)},
+		{"POST /v1/authorizations/{id}/void", h.closeAuthorization(h.svc.VoidAuthorization)},
+		{"GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		}},
+		{"GET /metrics", reg.Handler().ServeHTTP},
+		{"GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(openAPI)
+		}},
+	}
 }
 
 // unmatchedRoute labels requests no pattern matched (404s and 405s), so that
