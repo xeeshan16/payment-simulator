@@ -14,6 +14,7 @@ All data is synthetic. Nothing here comes from, or connects to, a real payment s
 | 40 identical requests arrive at once | The key's primary key makes concurrent claims queue behind the first; exactly one payment is created | `TestConcurrentRequestsWithSameKeyCreateOnePayment` |
 | A retry arrives while the first request is still running | The retry waits on the key, but only up to `PAYSIM_IDEMPOTENCY_KEY_WAIT` (5s); then it gets `409 idempotency_key_in_progress` and nothing is written. Account row locks are not bounded | `TestKeyHeldTooLongReturnsInProgress`, `TestKeyWaitTimeoutDoesNotApplyToAccountLocks` |
 | Same key, different request | Request is hashed and compared; mismatch returns `422 idempotency_key_reused` | `TestReusingKeyForDifferentRequestFails` |
+| Text that Postgres can't store, or that hashes like other text | Owner, reference and reason must be UTF-8 without NUL characters, or the request gets `400 invalid_request` before any transaction starts. Fuzz targets check that every accepted request is storable and normalizes idempotently, and that two requests hash alike only if they normalize to the same request | `FuzzPaymentRequestHash`, `FuzzCreatePaymentRequestNormalize` |
 | A key reused a day later | Keys expire after 24 hours; the claim takes over an expired key, so the request is processed as new. A pruner deletes expired keys in batches | `TestExpiredKeyIsProcessedAsNewRequest`, `TestKeyPrunerDeletesOnlyExpiredKeys` |
 | Opposite transfers between the same accounts | Rows are locked in a fixed order (by id), so lock cycles can't form | `TestConcurrentTransfersPreserveInvariants` |
 | Overdraft / lost update under contention | `SELECT … FOR UPDATE` plus a `CHECK` constraint; insufficient funds is a recorded *rejection*, not an error | same test, plus ledger invariants |
@@ -137,6 +138,12 @@ make test                       # go test -race ./...
 
 Without `PAYSIM_TEST_DATABASE_URL`, integration tests are skipped rather than failing. CI always runs them against a real Postgres service container.
 
+`go test` also runs the seed corpus of the fuzz targets for request validation and the idempotency hash in `internal/payment/fuzz_test.go`; they need no database. To explore beyond the seeds:
+
+```bash
+go test ./internal/payment -run '^$' -fuzz FuzzPaymentRequestHash -fuzztime 1m
+```
+
 | Variable | Default |
 | --- | --- |
 | `PAYSIM_DATABASE_URL` | required |
@@ -247,6 +254,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. An OpenAPI document describes the HTTP API and is checked against the handlers in CI. Next up are OpenTelemetry spans on top of the propagated trace context, and fuzz tests for request validation. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. An OpenAPI document describes the HTTP API and is checked against the handlers in CI, and fuzz targets cover request validation and the idempotency hash. Next up are OpenTelemetry spans on top of the propagated trace context, and unit tests for the HTTP layer. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).
