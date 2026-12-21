@@ -949,7 +949,8 @@
         "properties": {
           "owner": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "UTF-8 text without NUL characters."
           },
           "currency": {
             "type": "string",
@@ -998,7 +999,7 @@
           "reference": {
             "type": "string",
             "maxLength": 140,
-            "description": "Free text. At most 140 bytes of UTF-8."
+            "description": "Free text. At most 140 bytes of UTF-8, without NUL characters."
           }
         },
         "additionalProperties": false
@@ -1018,7 +1019,7 @@
           "reason": {
             "type": "string",
             "maxLength": 140,
-            "description": "Free text. At most 140 bytes of UTF-8."
+            "description": "Free text. At most 140 bytes of UTF-8, without NUL characters."
           }
         },
         "additionalProperties": false

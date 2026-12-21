@@ -147,6 +147,8 @@ func TestValidation(t *testing.T) {
 		{"zero amount", "k", payment.CreatePaymentRequest{FromAccount: a, ToAccount: b, Amount: 0, Currency: "AED"}},
 		{"negative amount", "k", payment.CreatePaymentRequest{FromAccount: a, ToAccount: b, Amount: -5, Currency: "AED"}},
 		{"bad currency", "k", payment.CreatePaymentRequest{FromAccount: a, ToAccount: b, Amount: 1, Currency: "dirham"}},
+		{"nul in reference", "k", payment.CreatePaymentRequest{FromAccount: a, ToAccount: b, Amount: 1, Currency: "AED", Reference: "a\x00b"}},
+		{"invalid utf-8 reference", "k", payment.CreatePaymentRequest{FromAccount: a, ToAccount: b, Amount: 1, Currency: "AED", Reference: "\xff"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

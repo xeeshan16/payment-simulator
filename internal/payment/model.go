@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xeeshan16/payment-simulator/internal/id"
 )
@@ -196,6 +197,8 @@ func (r *OpenAccountRequest) normalize() error {
 	switch {
 	case r.Owner == "":
 		return invalid("owner is required")
+	case !storableText(r.Owner):
+		return invalid("owner must be UTF-8 text without NUL characters")
 	case !validCurrency(r.Currency):
 		return invalid("currency must be a three-letter ISO 4217 code")
 	case r.OpeningBalance < 0:
@@ -221,6 +224,8 @@ func (r *CreatePaymentRequest) normalize() error {
 		return invalid("currency must be a three-letter ISO 4217 code")
 	case len(r.Reference) > maxReferenceLen:
 		return invalid("reference must be at most %d characters", maxReferenceLen)
+	case !storableText(r.Reference):
+		return invalid("reference must be UTF-8 text without NUL characters")
 	}
 	return nil
 }
@@ -238,8 +243,20 @@ func (r *RefundPaymentRequest) normalize() error {
 		return invalid("amount must be a positive number of minor units")
 	case len(r.Reason) > maxReferenceLen:
 		return invalid("reason must be at most %d characters", maxReferenceLen)
+	case !storableText(r.Reason):
+		return invalid("reason must be UTF-8 text without NUL characters")
 	}
 	return nil
+}
+
+// storableText reports whether s can be stored in a Postgres TEXT column and
+// hashed without loss. Postgres rejects NUL characters and invalid UTF-8, so
+// without this check such a request fails as an internal error after the
+// transaction has started. encoding/json also replaces invalid UTF-8 with
+// U+FFFD when computing the idempotency hash, so two different byte strings
+// would otherwise hash alike.
+func storableText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
 func validCurrency(c string) bool {

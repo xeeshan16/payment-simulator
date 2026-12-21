@@ -136,6 +136,9 @@ func TestErrorResponses(t *testing.T) {
 			map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 99, "currency": "AED"}, 422, "idempotency_key_reused"},
 		{"currency mismatch", "POST", "/v1/payments", "k3",
 			map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 1, "currency": "USD"}, 422, "currency_mismatch"},
+		{"nul in reference", "POST", "/v1/payments", "k4",
+			map[string]any{"from_account": alice.ID, "to_account": bob.ID, "amount": 1, "currency": "AED", "reference": "invoice\x00 1"}, 400, "invalid_request"},
+		{"nul in owner", "POST", "/v1/accounts", "", map[string]any{"owner": "al\x00ice", "currency": "AED"}, 400, "invalid_request"},
 		{"unknown payment", "GET", "/v1/payments/00000000-0000-7000-8000-000000000000", "", nil, 404, "not_found"},
 		{"non-uuid account", "GET", "/v1/accounts/abc", "", nil, 404, "not_found"},
 		{"payments of an unknown account", "GET", "/v1/accounts/00000000-0000-7000-8000-000000000000/payments", "", nil, 404, "not_found"},
@@ -318,6 +321,7 @@ func TestRefundErrorResponses(t *testing.T) {
 	}{
 		{"missing idempotency key", "POST", refunds, "", map[string]any{"amount": 10}, 400, "invalid_request"},
 		{"non-positive amount", "POST", refunds, "r1", map[string]any{"amount": 0}, 400, "invalid_request"},
+		{"nul in reason", "POST", refunds, "r6", map[string]any{"amount": 10, "reason": "dup\x00"}, 400, "invalid_request"},
 		{"payment id in body", "POST", refunds, "r2", map[string]any{"payment_id": done.ID, "amount": 10}, 400, "invalid_json"},
 		{"more than the payment", "POST", refunds, "r3", map[string]any{"amount": 61}, 422, "refund_exceeds_payment"},
 		{"rejected payment", "POST", "/v1/payments/" + declined.ID + "/refunds", "r4", map[string]any{"amount": 10}, 422, "payment_not_refundable"},
