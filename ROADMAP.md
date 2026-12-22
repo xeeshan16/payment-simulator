@@ -48,4 +48,4 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 ### Quality
 - [x] OpenAPI spec for the HTTP API, checked in CI against the handlers: served at `GET /openapi.json`; routes, schemas and integration-test traffic must match it
 - [x] Fuzz test for request validation and the idempotency hash: accepted requests are storable and normalize idempotently, and two requests hash alike only if they normalize alike
-- [ ] Unit tests for the HTTP layer with a fake service (no database), alongside the existing integration tests
+- [x] Unit tests for the HTTP layer with a fake service (no database), alongside the existing integration tests

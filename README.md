@@ -92,7 +92,7 @@ Design decisions and their trade-offs are written up in [`docs/adr`](docs/adr).
 | `GET` | `/metrics` | Prometheus text format; see [Metrics](#metrics) |
 | `GET` | `/openapi.json` | [OpenAPI 3.1 document](internal/httpapi/openapi.json) for this API |
 
-The OpenAPI document is written by hand and checked by the tests, so it fails CI when it drifts from the handlers: its paths must be exactly the registered routes, its schemas must list the fields of the Go types they describe, and the integration tests' requests and responses are validated against it.
+The OpenAPI document is written by hand and checked by the tests, so it fails CI when it drifts from the handlers: its paths must be exactly the registered routes, its schemas must list the fields of the Go types they describe, and the requests and responses of the integration tests and of the HTTP unit tests are validated against it.
 
 ```bash
 curl -s -XPOST localhost:8080/v1/payments \
@@ -137,6 +137,8 @@ make test                       # go test -race ./...
 ```
 
 Without `PAYSIM_TEST_DATABASE_URL`, integration tests are skipped rather than failing. CI always runs them against a real Postgres service container.
+
+The HTTP layer also has unit tests against a fake service in `internal/httpapi/handler_test.go`, which need no database: they check what each handler passes to the service, how replays and every service error map to status codes, that undecodable bodies and bad limits never reach the service, and that the caller's `traceparent` reaches the service's context.
 
 `go test` also runs the seed corpus of the fuzz targets for request validation and the idempotency hash in `internal/payment/fuzz_test.go`; they need no database. To explore beyond the seeds:
 
@@ -254,6 +256,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. An OpenAPI document describes the HTTP API and is checked against the handlers in CI, and fuzz targets cover request validation and the idempotency hash. Next up are OpenTelemetry spans on top of the propagated trace context, and unit tests for the HTTP layer. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. An OpenAPI document describes the HTTP API and is checked against the handlers in CI, and fuzz targets cover request validation and the idempotency hash. The HTTP layer is also unit-tested against a fake service. Next up are OpenTelemetry spans on top of the propagated trace context. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).
