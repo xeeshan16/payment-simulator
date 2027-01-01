@@ -28,6 +28,9 @@ Small, independently shippable tasks, roughly in priority order. Each should lan
 - [ ] OpenTelemetry tracing, with trace context propagated through the outbox into Kafka headers and continued in the consumer
   - [x] Propagation: accept a W3C `traceparent` over HTTP, store it with the outbox event, publish it as a Kafka header and carry it in the consumer's handler context and logs
   - [ ] Spans: record and export HTTP, relay publish and consumer spans with the OpenTelemetry SDK, parented by the propagated context
+    - [x] HTTP server spans with the SDK, parented by the caller's `traceparent` and stored as the parent of the request's events; `PAYSIM_TRACES_EXPORTER=stdout` ([ADR 9](docs/adr/0009-opentelemetry-sdk-for-spans.md))
+    - [ ] Relay publish and consumer spans, parented by the event's stored trace context
+    - [ ] OTLP exporter (`PAYSIM_TRACES_EXPORTER=otlp`)
 
 ### Payments domain
 - [x] Refunds: full and partial, as new journals referencing the original payment; never mutate the original entries

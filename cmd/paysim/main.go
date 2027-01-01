@@ -24,6 +24,7 @@ import (
 	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/outbox"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
+	"github.com/xeeshan16/payment-simulator/internal/tracing"
 )
 
 type config struct {
@@ -39,6 +40,9 @@ type config struct {
 	// keyWait bounds how long a payment request waits for a concurrent
 	// request with the same idempotency key; 0 waits indefinitely.
 	keyWait time.Duration
+	// tracesExporter is where spans go: "none" or "stdout" (see package
+	// tracing).
+	tracesExporter string
 }
 
 func loadConfig() (config, error) {
@@ -50,6 +54,7 @@ func loadConfig() (config, error) {
 		group:       env("PAYSIM_CONSUMER_GROUP", "paysim-notifications"),
 	}
 	c.dlqTopic = env("PAYSIM_DLQ_TOPIC", c.topic+".dlq")
+	c.tracesExporter = env("PAYSIM_TRACES_EXPORTER", tracing.ExporterNone)
 	retention, err := time.ParseDuration(env("PAYSIM_OUTBOX_RETENTION", "168h"))
 	if err != nil || retention < 0 {
 		return c, fmt.Errorf("PAYSIM_OUTBOX_RETENTION must be a non-negative duration such as 168h, got %q", os.Getenv("PAYSIM_OUTBOX_RETENTION"))
@@ -88,6 +93,12 @@ func run(log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Spans go to stderr so that they do not interleave with the JSON logs.
+	tracerProvider, shutdownTracing, err := tracing.NewProvider(cfg.tracesExporter, os.Stderr)
+	if err != nil {
+		return fmt.Errorf("PAYSIM_TRACES_EXPORTER: %w", err)
+	}
 
 	pool, err := db.Open(ctx, cfg.databaseURL)
 	if err != nil {
@@ -135,7 +146,7 @@ func run(log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.httpAddr,
-		Handler:           httpapi.New(svc, log, reg),
+		Handler:           httpapi.New(svc, log, reg, httpapi.WithTracerProvider(tracerProvider)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -175,6 +186,9 @@ func run(log *slog.Logger) error {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	wg.Wait()
+	if err := shutdownTracing(shutdownCtx); err != nil {
+		log.Error("flushing spans", "err", err)
+	}
 	log.Info("stopped")
 	return nil
 }

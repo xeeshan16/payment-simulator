@@ -155,6 +155,7 @@ go test ./internal/payment -run '^$' -fuzz FuzzPaymentRequestHash -fuzztime 1m
 | `PAYSIM_CONSUMER_GROUP` | `paysim-notifications` |
 | `PAYSIM_IDEMPOTENCY_KEY_WAIT` | `5s`: how long a payment request waits for a concurrent request with the same key before returning `409`; `0` waits indefinitely |
 | `PAYSIM_OUTBOX_RETENTION` | `168h`: published outbox rows older than this are pruned in batches; `0` keeps them forever |
+| `PAYSIM_TRACES_EXPORTER` | `none`: record no spans; `stdout` writes HTTP server spans as JSON to stderr (see [Tracing](#tracing)) |
 
 ## Metrics
 
@@ -170,11 +171,13 @@ go test ./internal/payment -run '^$' -fuzz FuzzPaymentRequestHash -fuzztime 1m
 
 The route label is the pattern, not the path, so ids in URLs do not create new series. `paysim_payments_total` counts payments decided by `POST /v1/payments` in this process; idempotent replays and requests rejected before a payment is created (validation, unknown account, key reuse) are not counted, and both statuses are exported at zero from the first scrape. `paysim_outbox_lag_seconds` is the age of the oldest unpublished outbox event by the database clock, sampled every 5 seconds, and `0` when nothing is waiting; a value that keeps growing means the relay is behind or cannot reach Kafka. `paysim_consumer_retries_total` counts failed handling attempts that will be tried again, after a backoff or when a paused partition resumes; a record that fails `MaxAttempts` times and is dead-lettered adds one less than its attempts, and duplicate deliveries are not failures. `paysim_consumer_dead_lettered_total` counts records actually published to the dead-letter topic, including ones that could not be decoded. Both are exported at zero from the first scrape; a rising dead-letter count means records need a look and possibly a [replay](#replaying-dead-lettered-events).
 
-## Trace context
+## Tracing
 
-A request may carry a [W3C `traceparent`](https://www.w3.org/TR/trace-context/) header. It is stored with the outbox event the request writes, published as a `traceparent` Kafka header, and put back into the context of the consumer's handler, so a trace started by the client can be followed across the outbox hop. The consumer's retry and dead-letter log lines carry its `trace_id`, and dead-lettered and replayed records keep the header.
+A request may carry a [W3C `traceparent`](https://www.w3.org/TR/trace-context/) header. The request's trace context is stored with the outbox event it writes, published as a `traceparent` Kafka header, and put back into the context of the consumer's handler, so a trace can be followed across the outbox hop. The consumer's retry and dead-letter log lines carry its `trace_id`, and dead-lettered and replayed records keep the header.
 
-The simulator does not record spans yet, so it forwards the caller's value as it is and never starts a trace of its own. A malformed or repeated header is ignored and the request is processed normally; `tracestate` is not forwarded. Events written by background jobs, such as hold expiry, have no trace context.
+With `PAYSIM_TRACES_EXPORTER=stdout`, every HTTP request is recorded as a server span with the OpenTelemetry SDK ([ADR 9](docs/adr/0009-opentelemetry-sdk-for-spans.md)) and written as JSON to stderr, apart from the JSON logs on stdout. The span continues the caller's trace, or starts one when the request has no usable `traceparent`, and it becomes the parent stored with the request's events. It is named by the route pattern, such as `POST /v1/payments`, and carries `http.request.method`, `http.route`, `url.path` and `http.response.status_code`; a 5xx response marks it as an error. The relay and the consumer record no spans yet.
+
+With the default `none`, no spans are recorded: the caller's value is forwarded as it is and the simulator never starts a trace of its own. Either way, a malformed or repeated header is ignored and the request is processed normally; `tracestate` is not forwarded. Events written by background jobs, such as hold expiry, have no trace context.
 
 ## Replaying dead-lettered events
 
@@ -251,11 +254,12 @@ internal/kafka        franz-go publisher
 internal/httpapi      JSON/HTTP handlers, error mapping, OpenAPI document, request and payment metrics
 internal/metrics      dependency-free metrics registry, Prometheus text exposition
 internal/tracectx     W3C trace context: parse traceparent, carry it in a context
+internal/tracing      OpenTelemetry tracer provider from config; conversions to and from tracectx
 internal/db           pool + embedded SQL migrations
 ```
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer. An OpenAPI document describes the HTTP API and is checked against the handlers in CI, and fuzz targets cover request validation and the idempotency hash. The HTTP layer is also unit-tested against a fake service. Next up are OpenTelemetry spans on top of the propagated trace context. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer, and HTTP requests can be recorded as OpenTelemetry spans. An OpenAPI document describes the HTTP API and is checked against the handlers in CI, and fuzz targets cover request validation and the idempotency hash. The HTTP layer is also unit-tested against a fake service. Next up are relay and consumer spans and an OTLP exporter. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).

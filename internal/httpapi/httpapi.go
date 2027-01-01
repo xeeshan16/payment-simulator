@@ -12,9 +12,15 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/xeeshan16/payment-simulator/internal/metrics"
 	"github.com/xeeshan16/payment-simulator/internal/payment"
 	"github.com/xeeshan16/payment-simulator/internal/tracectx"
+	"github.com/xeeshan16/payment-simulator/internal/tracing"
 )
 
 const maxBodyBytes = 1 << 16
@@ -43,9 +49,30 @@ type Service interface {
 	VoidAuthorization(ctx context.Context, id string) (payment.Authorization, bool, error)
 }
 
+// Option configures the handler returned by New.
+type Option func(*options)
+
+type options struct {
+	tracer trace.Tracer
+}
+
+// WithTracerProvider records a server span for every request with a tracer
+// from tp. Without it the handler records no spans and forwards the caller's
+// trace context as it is.
+func WithTracerProvider(tp trace.TracerProvider) Option {
+	return func(o *options) { o.tracer = tp.Tracer(tracerName) }
+}
+
+// tracerName is the instrumentation scope of the HTTP server spans.
+const tracerName = "github.com/xeeshan16/payment-simulator/internal/httpapi"
+
 // New returns the HTTP handler. It registers the request latency histogram
 // and the payments counter on reg and serves reg at GET /metrics.
-func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
+func New(svc Service, log *slog.Logger, reg *metrics.Registry, opts ...Option) http.Handler {
+	o := options{tracer: noop.NewTracerProvider().Tracer(tracerName)}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	payments := reg.NewCounterVec(
 		"paysim_payments_total",
 		"Payments created through the API, by outcome status. Idempotent replays are not counted.",
@@ -66,7 +93,7 @@ func New(svc Service, log *slog.Logger, reg *metrics.Registry) http.Handler {
 		"HTTP request latency by route pattern and status code.",
 		metrics.DefaultLatencyBuckets,
 		"route", "code",
-	))
+	), o.tracer)
 }
 
 // openAPI describes every route below. It is maintained by hand; the package
@@ -110,36 +137,75 @@ func (h *handler) routes(reg *metrics.Registry) []route {
 // arbitrary paths cannot create new series.
 const unmatchedRoute = "unmatched"
 
-// instrument records the latency of every request handled by mux. The route
-// label is the matched pattern, such as "GET /v1/payments/{id}", never the raw
-// path; ServeMux sets r.Pattern on the request it routes.
-func instrument(mux *http.ServeMux, latency *metrics.HistogramVec) http.Handler {
+// instrument records the latency of every request handled by mux, and a
+// server span parented by the caller's trace context. The route label and
+// span name are the matched pattern, such as "GET /v1/payments/{id}", never
+// the raw path; ServeMux sets r.Pattern on the request it routes.
+func instrument(mux *http.ServeMux, latency *metrics.HistogramVec, tracer trace.Tracer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		r = withTraceContext(r)
+		method := spanMethod(r.Method)
+		name := method
+		if method == otherMethod {
+			name = "HTTP"
+		}
+		ctx, span := tracer.Start(withCallerSpan(r), name,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(semconv.HTTPRequestMethodKey.String(method), semconv.URLPath(r.URL.Path)),
+		)
+		// Events the request writes carry the server span as their parent.
+		// A non-recording span keeps the caller's context, so with tracing
+		// off the caller's traceparent is forwarded unchanged.
+		if p := tracing.Parent(span.SpanContext()); p != (tracectx.Parent{}) {
+			ctx = tracectx.NewContext(ctx, p)
+		}
+		r = r.WithContext(ctx)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		mux.ServeHTTP(rec, r)
 		route := r.Pattern
 		if route == "" {
 			route = unmatchedRoute
+		} else {
+			span.SetName(route)
+			span.SetAttributes(semconv.HTTPRoute(route))
 		}
+		span.SetAttributes(semconv.HTTPResponseStatusCode(rec.status))
+		if rec.status >= http.StatusInternalServerError {
+			span.SetStatus(codes.Error, http.StatusText(rec.status))
+		}
+		span.End()
 		latency.Observe(time.Since(start).Seconds(), route, strconv.Itoa(rec.status))
 	})
 }
 
-// withTraceContext returns r with the caller's W3C trace context in its
-// context, so events the request writes carry it. A malformed header, or more
-// than one, is ignored.
-func withTraceContext(r *http.Request) *http.Request {
+// withCallerSpan returns r's context carrying the caller's W3C trace context
+// as the remote parent span. A malformed header, or more than one, is
+// ignored.
+func withCallerSpan(r *http.Request) context.Context {
 	values := r.Header.Values(tracectx.Header)
 	if len(values) != 1 {
-		return r
+		return r.Context()
 	}
 	p, ok := tracectx.Parse(values[0])
 	if !ok {
-		return r
+		return r.Context()
 	}
-	return r.WithContext(tracectx.NewContext(r.Context(), p))
+	return trace.ContextWithRemoteSpanContext(r.Context(), tracing.SpanContext(p))
+}
+
+// otherMethod stands for any method that is not a standard HTTP method.
+const otherMethod = "_OTHER"
+
+// spanMethod returns the request method for span names and attributes, or
+// otherMethod for a non-standard one, so that clients cannot create arbitrary
+// span names.
+func spanMethod(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodOptions, http.MethodConnect, http.MethodTrace:
+		return m
+	}
+	return otherMethod
 }
 
 // statusRecorder captures the status code written by a handler.
