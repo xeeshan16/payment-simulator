@@ -42,7 +42,32 @@ func TestParse(t *testing.T) {
 			if ok && p.TraceID() != traceID {
 				t.Errorf("TraceID() = %q, want %q", p.TraceID(), traceID)
 			}
+			if ok && p.SpanID() != spanID {
+				t.Errorf("SpanID() = %q, want %q", p.SpanID(), spanID)
+			}
 		})
+	}
+}
+
+func TestFlags(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]byte{
+		"00-" + traceID + "-" + spanID + "-00": 0x00,
+		"00-" + traceID + "-" + spanID + "-01": 0x01,
+		"00-" + traceID + "-" + spanID + "-a3": 0xa3,
+		"00-" + traceID + "-" + spanID + "-ff": 0xff,
+	} {
+		p, ok := tracectx.Parse(in)
+		if !ok {
+			t.Fatalf("Parse(%q) failed", in)
+		}
+		if got := p.Flags(); got != want {
+			t.Errorf("Flags() of %q = %#x, want %#x", in, got, want)
+		}
+	}
+	var zero tracectx.Parent
+	if zero.SpanID() != "" || zero.Flags() != 0 {
+		t.Errorf("zero Parent: SpanID() = %q, Flags() = %#x", zero.SpanID(), zero.Flags())
 	}
 }
 

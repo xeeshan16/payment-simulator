@@ -1,8 +1,8 @@
-// Package tracectx carries a caller's W3C trace context through the service.
-// The simulator records no spans of its own yet, so it forwards the caller's
-// traceparent unchanged, as the specification asks of such participants; the
-// trace a client starts can then be followed across the outbox and Kafka.
-// See https://www.w3.org/TR/trace-context/.
+// Package tracectx carries a W3C trace context through the service: the HTTP
+// layer puts the traceparent of its server span (or, with tracing off, the
+// caller's) in the request context, and it travels with the outbox event
+// into Kafka and the consumer, so a trace can be followed across the outbox
+// hop. See https://www.w3.org/TR/trace-context/.
 package tracectx
 
 import (
@@ -65,6 +65,23 @@ func (p Parent) TraceID() string {
 	return p.value[3:35]
 }
 
+// SpanID returns the 16 hex digit parent span id, or "" for the zero Parent.
+func (p Parent) SpanID() string {
+	if p.value == "" {
+		return ""
+	}
+	return p.value[36:52]
+}
+
+// Flags returns the trace flags byte, or 0 for the zero Parent. Bit 0 is the
+// sampled flag.
+func (p Parent) Flags() byte {
+	if p.value == "" {
+		return 0
+	}
+	return hexNibble(p.value[53])<<4 | hexNibble(p.value[54])
+}
+
 type ctxKey struct{}
 
 // NewContext returns ctx carrying p.
@@ -88,3 +105,11 @@ func isLowerHex(s string) bool {
 }
 
 func allZero(s string) bool { return strings.Trim(s, "0") == "" }
+
+// hexNibble returns the value of a lower-case hex digit.
+func hexNibble(c byte) byte {
+	if c >= 'a' {
+		return c - 'a' + 10
+	}
+	return c - '0'
+}
