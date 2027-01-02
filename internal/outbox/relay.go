@@ -14,7 +14,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/xeeshan16/payment-simulator/internal/tracectx"
+	"github.com/xeeshan16/payment-simulator/internal/tracing"
 )
+
+// tracerName is the instrumentation scope of the relay's producer spans.
+const tracerName = "github.com/xeeshan16/payment-simulator/internal/outbox"
 
 // Message is one record to publish.
 type Message struct {
@@ -40,6 +50,7 @@ type Relay struct {
 	batchSize int
 	interval  time.Duration
 	log       *slog.Logger
+	tracer    trace.Tracer
 }
 
 // NewRelay returns a Relay. Several relays (one per instance) can run against
@@ -52,7 +63,18 @@ func NewRelay(pool *pgxpool.Pool, pub Publisher, batchSize int, interval time.Du
 	if interval <= 0 {
 		interval = 200 * time.Millisecond
 	}
-	return &Relay{pool: pool, pub: pub, batchSize: batchSize, interval: interval, log: log}
+	return &Relay{
+		pool: pool, pub: pub, batchSize: batchSize, interval: interval, log: log,
+		tracer: noop.NewTracerProvider().Tracer(tracerName),
+	}
+}
+
+// SetTracerProvider records a producer span for every published event that
+// has a trace context, with a tracer from tp. Without it the relay records no
+// spans and publishes each event's stored trace context as it is. It must be
+// called before the relay runs.
+func (r *Relay) SetTracerProvider(tp trace.TracerProvider) {
+	r.tracer = tp.Tracer(tracerName)
 }
 
 // RunOnce publishes at most one batch and returns how many rows it published.
@@ -85,7 +107,10 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 		if len(msgs) == 0 {
 			return nil
 		}
-		if err := r.pub.Publish(ctx, msgs); err != nil {
+		spans := r.startSendSpans(ctx, msgs)
+		err = r.pub.Publish(ctx, msgs)
+		endSpans(spans, err)
+		if err != nil {
 			return fmt.Errorf("publish %d events: %w", len(msgs), err)
 		}
 		if _, err := tx.Exec(ctx,
@@ -97,6 +122,52 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 		return nil
 	})
 	return published, err
+}
+
+// startSendSpans starts a producer span for each message with a trace
+// context, parented by that context, and gives the message the span's trace
+// context instead, so the consumer continues the trace from the send. A
+// message without a trace context gets no span: there is no trace to add it
+// to. A non-recording span keeps the stored context, so with tracing off each
+// message is published with its stored trace context unchanged.
+func (r *Relay) startSendSpans(ctx context.Context, msgs []Message) []trace.Span {
+	var spans []trace.Span
+	for i := range msgs {
+		m := &msgs[i]
+		p, ok := tracectx.Parse(m.TraceParent)
+		if !ok {
+			continue
+		}
+		_, span := r.tracer.Start(trace.ContextWithRemoteSpanContext(ctx, tracing.SpanContext(p)), "send "+m.Topic,
+			trace.WithSpanKind(trace.SpanKindProducer),
+			trace.WithAttributes(
+				semconv.MessagingSystemNameKafka,
+				semconv.MessagingOperationTypeSend,
+				semconv.MessagingOperationName("send"),
+				semconv.MessagingDestinationName(m.Topic),
+				semconv.MessagingMessageID(m.EventID),
+				semconv.KafkaMessageKey(m.Key),
+			),
+		)
+		if sp := tracing.Parent(span.SpanContext()); sp != (tracectx.Parent{}) {
+			m.TraceParent = sp.String()
+		}
+		spans = append(spans, span)
+	}
+	return spans
+}
+
+// endSpans ends the send spans of a batch once it is acknowledged, or marks
+// them as failed with the publish error. A span covers the whole batch's
+// round trip, since the batch is acknowledged as one.
+func endSpans(spans []trace.Span, err error) {
+	for _, span := range spans {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "publish failed")
+		}
+		span.End()
+	}
 }
 
 // Run publishes continuously until ctx is cancelled. It drains full batches

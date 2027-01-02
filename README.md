@@ -155,7 +155,7 @@ go test ./internal/payment -run '^$' -fuzz FuzzPaymentRequestHash -fuzztime 1m
 | `PAYSIM_CONSUMER_GROUP` | `paysim-notifications` |
 | `PAYSIM_IDEMPOTENCY_KEY_WAIT` | `5s`: how long a payment request waits for a concurrent request with the same key before returning `409`; `0` waits indefinitely |
 | `PAYSIM_OUTBOX_RETENTION` | `168h`: published outbox rows older than this are pruned in batches; `0` keeps them forever |
-| `PAYSIM_TRACES_EXPORTER` | `none`: record no spans; `stdout` writes HTTP server spans as JSON to stderr (see [Tracing](#tracing)) |
+| `PAYSIM_TRACES_EXPORTER` | `none`: record no spans; `stdout` writes HTTP server and relay publish spans as JSON to stderr (see [Tracing](#tracing)) |
 
 ## Metrics
 
@@ -175,7 +175,9 @@ The route label is the pattern, not the path, so ids in URLs do not create new s
 
 A request may carry a [W3C `traceparent`](https://www.w3.org/TR/trace-context/) header. The request's trace context is stored with the outbox event it writes, published as a `traceparent` Kafka header, and put back into the context of the consumer's handler, so a trace can be followed across the outbox hop. The consumer's retry and dead-letter log lines carry its `trace_id`, and dead-lettered and replayed records keep the header.
 
-With `PAYSIM_TRACES_EXPORTER=stdout`, every HTTP request is recorded as a server span with the OpenTelemetry SDK ([ADR 9](docs/adr/0009-opentelemetry-sdk-for-spans.md)) and written as JSON to stderr, apart from the JSON logs on stdout. The span continues the caller's trace, or starts one when the request has no usable `traceparent`, and it becomes the parent stored with the request's events. It is named by the route pattern, such as `POST /v1/payments`, and carries `http.request.method`, `http.route`, `url.path` and `http.response.status_code`; a 5xx response marks it as an error. The relay and the consumer record no spans yet.
+With `PAYSIM_TRACES_EXPORTER=stdout`, every HTTP request is recorded as a server span with the OpenTelemetry SDK ([ADR 9](docs/adr/0009-opentelemetry-sdk-for-spans.md)) and written as JSON to stderr, apart from the JSON logs on stdout. The span continues the caller's trace, or starts one when the request has no usable `traceparent`, and it becomes the parent stored with the request's events. It is named by the route pattern, such as `POST /v1/payments`, and carries `http.request.method`, `http.route`, `url.path` and `http.response.status_code`; a 5xx response marks it as an error.
+
+The relay then publishes each traced event under a producer span, `send payments.events`, parented by the event's stored trace context. It carries `messaging.system.name`, `messaging.operation.type` and `messaging.operation.name`, `messaging.destination.name`, the event id as `messaging.message.id` and the record key as `kafka.message.key`, and it is marked as an error when the publish fails. The record's `traceparent` header names this span, so the trace runs request, send, consume. Events without a trace context are published without a span. The consumer records no spans yet.
 
 With the default `none`, no spans are recorded: the caller's value is forwarded as it is and the simulator never starts a trace of its own. Either way, a malformed or repeated header is ignored and the request is processed normally; `tracestate` is not forwarded. Events written by background jobs, such as hold expiry, have no trace context.
 
@@ -260,6 +262,6 @@ internal/db           pool + embedded SQL migrations
 
 ## Status and roadmap
 
-This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer, and HTTP requests can be recorded as OpenTelemetry spans. An OpenAPI document describes the HTTP API and is checked against the handlers in CI, and fuzz targets cover request validation and the idempotency hash. The HTTP layer is also unit-tested against a fake service. Next up are relay and consumer spans and an OTLP exporter. See [ROADMAP.md](ROADMAP.md).
+This is the first slice: synchronous transfers, the outbox pipeline and one sample consumer. Load-test results, Prometheus metrics, full and partial refunds and two-phase payments (authorize, capture, void, expiry, notifications) are in place, as is reconciliation: a ledger check and matching a simulated settlement file. The caller's trace context follows an event across the outbox into Kafka and the consumer, and HTTP requests and relay publishes can be recorded as OpenTelemetry spans. An OpenAPI document describes the HTTP API and is checked against the handlers in CI, and fuzz targets cover request validation and the idempotency hash. The HTTP layer is also unit-tested against a fake service. Next up are consumer spans and an OTLP exporter. See [ROADMAP.md](ROADMAP.md).
 
 Built with Go 1.26, PostgreSQL, [pgx](https://github.com/jackc/pgx) and [franz-go](https://github.com/twmb/franz-go).
