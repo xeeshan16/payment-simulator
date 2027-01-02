@@ -35,9 +35,9 @@ func recordSpans(t *testing.T) (*sdktrace.TracerProvider, *tracetest.InMemoryExp
 	return tp, exp
 }
 
-// createPayments writes one traced and one untraced payment, and returns
+// createTracedPayments writes one traced and one untraced payment, and returns
 // their ids.
-func createPayments(t *testing.T, svc *payment.Service) (traced, untraced string) {
+func createTracedPayments(t *testing.T, svc *payment.Service) (traced, untraced string) {
 	t.Helper()
 	ctx := context.Background()
 	parent, ok := tracectx.Parse(callerParent)
@@ -86,7 +86,7 @@ func TestPublishSpanContinuesTheEventsTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer producer.Close()
-	traced, untraced := createPayments(t, svc)
+	traced, untraced := createTracedPayments(t, svc)
 
 	tp, exp := recordSpans(t)
 	r := outbox.NewRelay(pool, kafka.Publisher{Client: producer}, 10, time.Millisecond, testutil.Logger(t))
@@ -152,7 +152,7 @@ func TestFailedPublishMarksTheSendSpan(t *testing.T) {
 	t.Parallel()
 	pool := testutil.NewDB(t)
 	ctx := context.Background()
-	createPayments(t, payment.NewService(pool, topic))
+	createTracedPayments(t, payment.NewService(pool, topic))
 
 	tp, exp := recordSpans(t)
 	down := outbox.NewRelay(pool, failingPublisher{}, 10, time.Millisecond, testutil.Logger(t))
